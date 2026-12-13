@@ -1,11 +1,35 @@
-# OSPR
+# OSPR Security Review
 
-This document outlines the security considerations and review policies for the OSPR (On Screen Pen Ruler) application.
+**Scope:** Entire OSPR codebase (`ospr/` package, `tests/`, and legacy prototype `screen_pen_pro.py`) and pinned runtime dependencies in `requirements.txt` (`PySide6==6.12.0`, `pynput==1.8.2`).  
+**Date:** 2026-12-12  
+**Overall Result:** **PASS** — No security vulnerabilities or policy violations found in application code or dependencies.
 
-## Security Constraints
+## 1. Static & Manual Codebase Audit
 
-1. **No Network Access**: The OSPR application operates strictly offline. It does not establish network connections, listen on sockets, or transmit telemetry or data over any network interface.
-2. **No Dynamic Code Execution**: The application does not use `eval()`, `exec()`, or dynamic code compilation.
-3. **No External Subprocesses**: The application does not invoke `subprocess`, `os.system`, or spawn external processes.
-4. **File System Boundaries**: The application does not write or persist files outside the designated project boundaries.
-5. **Input Safety**: Keyboard and mouse events captured via `pynput` and PySide6 are utilized strictly for canvas drawing and hotkey toggling within the local user session.
+A full source and Python AST audit was performed across all 27 Python files in the workspace.
+
+| Security Check | Status | Findings & Verification |
+| :--- | :---: | :--- |
+| **No `eval`, `exec`, `pickle`, `subprocess`, or `os.system`** | **PASS** | Zero imports or invocations of `eval`, built-in `exec`, `compile`, `__import__`, `pickle`, `marshal`, `subprocess`, `os`, or `os.system`. *(Clarification: `self._qt_application.exec()` in `ospr/app.py` and `app.exec()` in `screen_pen_pro.py` invoke Qt's `QApplication.exec()` GUI event loop, not Python's built-in `exec()`.)* |
+| **No network calls** | **PASS** | Strictly offline. Zero imports or usage of `socket`, `urllib`, `http`, `requests`, `httpx`, `aiohttp`, `ssl`, `QtNetwork`, `QtWebEngine`, or any telemetry/update mechanism. |
+| **No keylogging beyond the 4 configured hotkeys** | **PASS** | `ospr/hotkeys/global_hotkey_listener.py` defines a frozen `HotkeyBindings` dataclass restricted to four distinct keys (`F1` Toggle Drawing, `F2` Toggle Ruler, `F3` Clear All, `F4` Toggle Crosshair). `_handle_key_press()` performs a stateless comparison against those four bindings, emits typed Qt signals, and immediately discards all other keys without storing, buffering, caching, or logging them. `ScreenDrawingOverlayWindow` inspects only the `Shift` modifier for in-tool snapping/orientation. Legacy `screen_pen_pro.py` matches only `F1`–`F3`. |
+| **No hidden file access** | **PASS** | Zero file I/O, persistence, or registry access (`open`, `pathlib`, `os.open`, `shutil`, `tempfile`, `sqlite3`, `winreg`, `QFile`, `QSettings`). All strokes exist solely in memory for the current session. |
+
+### Platform Interop Scope Note
+- `ospr/overlay/screen_drawing_overlay_window.py` calls `ctypes.windll.user32` (`GetWindowLongPtrW`, `SetWindowLongPtrW`, `SetWindowPos`) strictly on `win32` to toggle `WS_EX_TRANSPARENT` / `WS_EX_LAYERED` on OSPR's own overlay HWND for click-through behavior. No external binaries or shell commands are invoked.
+
+## 2. Automated Scanner Results
+
+### Bandit (`bandit 1.9.4`)
+
+| Target | Lines Scanned | High | Medium | Low | Resolution / Explanation |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `bandit -r ospr screen_pen_pro.py` | 3,099 | 0 | 0 | 0 | **Clean** — zero findings in application code (0 `#nosec` suppressions). |
+| `bandit -r ospr screen_pen_pro.py tests` | 3,898 | 0 | 0 | 118 | **Explained (no fix needed)** — all 118 Low findings are `B101: assert_used` exclusively in `tests/test_headless.py`, which are standard `pytest` test assertions and never execute in production code. |
+
+### pip-audit (`pip-audit 2.10.1`)
+
+| Command | Result | Resolution / Explanation |
+| :--- | :--- | :--- |
+| `pip-audit -r requirements.txt` | **No known vulnerabilities found** | Both direct dependencies (`PySide6==6.12.0`, `pynput==1.8.2`) passed with zero advisories. |
+| `pip-audit` (full `.venv`) | **No known vulnerabilities found** | All resolved transitive runtime dependencies (`PySide6_Essentials==6.12.0`, `PySide6_Addons==6.12.0`, `PySide6_Pdf==6.12.0.140`, `PySide6_WebEngine==6.12.0.140`, `shiboken6==6.12.0`, `six==1.17.0`) passed with zero advisories. |
