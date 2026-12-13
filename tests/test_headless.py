@@ -33,7 +33,6 @@ from ospr.overlay.screen_drawing_overlay_window import ScreenDrawingOverlayWindo
 from ospr.tools.eraser_tool import EraserTool
 from ospr.tools.ruler_tool import RulerMeasurement, RulerTool
 
-
 # ---------------------------------------------------------------------------
 # 1. Angle-Snapping Math
 # ---------------------------------------------------------------------------
@@ -88,14 +87,18 @@ class TestAngleSnappingMath:
         snapped = ScreenDrawingOverlayWindow.snap_angle_45(origin, target)
 
         expected_x = round(
-            origin.x() + expected_distance * math.cos(math.radians(expected_snapped_deg))
+            origin.x()
+            + expected_distance * math.cos(math.radians(expected_snapped_deg))
         )
         expected_y = round(
-            origin.y() + expected_distance * math.sin(math.radians(expected_snapped_deg))
+            origin.y()
+            + expected_distance * math.sin(math.radians(expected_snapped_deg))
         )
         assert snapped == QPoint(expected_x, expected_y)
 
-        snapped_distance = math.hypot(snapped.x() - origin.x(), snapped.y() - origin.y())
+        snapped_distance = math.hypot(
+            snapped.x() - origin.x(), snapped.y() - origin.y()
+        )
         assert abs(snapped_distance - expected_distance) <= 1.0
 
     def test_snapping_with_negative_multi_monitor_coordinates(self) -> None:
@@ -148,15 +151,50 @@ class TestRulerMeasurements:
         ("bounds", "dpr", "start", "end", "vertical", "expected"),
         [
             # Standard 1080p horizontal left-to-right
-            (QRect(0, 0, 1920, 1080), 1.0, QPoint(200, 300), QPoint(700, 350), False, (500, 200, 1220)),
+            (
+                QRect(0, 0, 1920, 1080),
+                1.0,
+                QPoint(200, 300),
+                QPoint(700, 350),
+                False,
+                (500, 200, 1220),
+            ),
             # 4K at 200% scaling (1920x1080 logical, dpr=2.0) horizontal right-to-left
-            (QRect(0, 0, 1920, 1080), 2.0, QPoint(600, 300), QPoint(100, 450), False, (1000, 200, 2640)),
+            (
+                QRect(0, 0, 1920, 1080),
+                2.0,
+                QPoint(600, 300),
+                QPoint(100, 450),
+                False,
+                (1000, 200, 2640),
+            ),
             # 150% scaling vertical bottom-to-top
-            (QRect(0, 0, 1920, 1080), 1.5, QPoint(500, 500), QPoint(700, 100), True, (600, 150, 870)),
+            (
+                QRect(0, 0, 1920, 1080),
+                1.5,
+                QPoint(500, 500),
+                QPoint(700, 100),
+                True,
+                (600, 150, 870),
+            ),
             # Secondary monitor offset at x=1920, dpr=1.25 horizontal
-            (QRect(1920, 0, 1280, 720), 1.25, QPoint(2020, 40), QPoint(2420, 90), False, (500, 125, 975)),
+            (
+                QRect(1920, 0, 1280, 720),
+                1.25,
+                QPoint(2020, 40),
+                QPoint(2420, 90),
+                False,
+                (500, 125, 975),
+            ),
             # Negative left monitor offset at x=-1920, dpr=1.0 vertical
-            (QRect(-1920, 0, 1920, 1080), 1.0, QPoint(-1000, 120), QPoint(-800, 620), True, (500, 120, 460)),
+            (
+                QRect(-1920, 0, 1920, 1080),
+                1.0,
+                QPoint(-1000, 120),
+                QPoint(-800, 620),
+                True,
+                (500, 120, 460),
+            ),
         ],
     )
     def test_physical_pixel_measurements_and_edge_sum(
@@ -195,11 +233,17 @@ class TestRulerMeasurements:
 
         tool.handle_mouse_press(QPoint(100, 200))
         tool.handle_mouse_move(QPoint(350, 200))
-        assert tool.format_measurement_label() == "Length: 250px  |  Left: 100px  |  Right: 650px"
+        assert (
+            tool.format_measurement_label()
+            == "Length: 250px  |  Left: 100px  |  Right: 650px"
+        )
 
         tool.set_vertical_mode(True)
         tool.handle_mouse_move(QPoint(350, 500))
-        assert tool.format_measurement_label() == "Length: 300px  |  Top: 200px  |  Bottom: 300px"
+        assert (
+            tool.format_measurement_label()
+            == "Length: 300px  |  Top: 200px  |  Bottom: 300px"
+        )
 
     def test_out_of_bounds_clamps_edge_distances_to_zero(self) -> None:
         tool = RulerTool()
@@ -228,8 +272,12 @@ class TestRulerMeasurements:
         assert committed == []
 
     def test_axis_aligned_ruler_stroke_pixel_distance(self) -> None:
-        horizontal = AxisAlignedRulerStroke(QPoint(400, 50), QPoint(150, 50), is_vertical=False)
-        vertical = AxisAlignedRulerStroke(QPoint(50, 120), QPoint(50, 480), is_vertical=True)
+        horizontal = AxisAlignedRulerStroke(
+            QPoint(400, 50), QPoint(150, 50), is_vertical=False
+        )
+        vertical = AxisAlignedRulerStroke(
+            QPoint(50, 120), QPoint(50, 480), is_vertical=True
+        )
         assert horizontal.pixel_distance == 250
         assert vertical.pixel_distance == 360
 
@@ -263,7 +311,9 @@ class TestEraserHitTesting:
         assert crosshair.hit_test(QPoint(1800, 1050), radius) is False
 
     def test_straight_line_hit_test_boundaries_and_degenerate_segment(self) -> None:
-        line = StraightLineStroke(start_point=QPoint(100, 100), end_point=QPoint(200, 100))
+        line = StraightLineStroke(
+            start_point=QPoint(100, 100), end_point=QPoint(200, 100)
+        )
 
         # Midpoint and exact perpendicular boundary
         assert line.hit_test(QPoint(150, 100), 10.0) is True
@@ -280,8 +330,12 @@ class TestEraserHitTesting:
         assert dot.hit_test(QPoint(54, 54), 5.0) is False  # hypot(4, 4) > 5.0
 
     def test_ruler_stroke_hit_test_horizontal_and_vertical(self) -> None:
-        h_ruler = AxisAlignedRulerStroke(QPoint(50, 100), QPoint(250, 100), is_vertical=False)
-        v_ruler = AxisAlignedRulerStroke(QPoint(300, 50), QPoint(300, 250), is_vertical=True)
+        h_ruler = AxisAlignedRulerStroke(
+            QPoint(50, 100), QPoint(250, 100), is_vertical=False
+        )
+        v_ruler = AxisAlignedRulerStroke(
+            QPoint(300, 50), QPoint(300, 250), is_vertical=True
+        )
 
         assert h_ruler.hit_test(QPoint(120, 108), 10.0) is True
         assert h_ruler.hit_test(QPoint(120, 112), 10.0) is False
@@ -299,13 +353,18 @@ class TestEraserHitTesting:
 
         # Fewer than 2 points never hits
         assert FreehandStroke(points=()).hit_test(QPoint(0, 0), 50.0) is False
-        assert FreehandStroke(points=(QPoint(10, 10),)).hit_test(QPoint(10, 10), 50.0) is False
+        assert (
+            FreehandStroke(points=(QPoint(10, 10),)).hit_test(QPoint(10, 10), 50.0)
+            is False
+        )
 
     def test_eraser_tool_click_and_interpolated_drag_including_crosshair(self) -> None:
         history = UndoRedoHistory()
         freehand = FreehandStroke(points=(QPoint(100, 100), QPoint(100, 160)))
         straight = StraightLineStroke(QPoint(220, 100), QPoint(220, 160))
-        ruler = AxisAlignedRulerStroke(QPoint(340, 100), QPoint(340, 160), is_vertical=True)
+        ruler = AxisAlignedRulerStroke(
+            QPoint(340, 100), QPoint(340, 160), is_vertical=True
+        )
         crosshair = FullscreenCrosshairStroke(QPoint(460, 500))
         far_away = StraightLineStroke(QPoint(900, 900), QPoint(950, 900))
 
@@ -416,7 +475,9 @@ class TestUndoRedoBehavior:
 class TestEraseStrokesCommandUndo:
     """Headless tests verifying EraseStrokesCommand restores strokes in exact z-order."""
 
-    def test_direct_erase_command_restores_non_contiguous_strokes_in_order(self) -> None:
+    def test_direct_erase_command_restores_non_contiguous_strokes_in_order(
+        self,
+    ) -> None:
         history = UndoRedoHistory()
         s0 = FreehandStroke(points=(QPoint(0, 0), QPoint(10, 0)))
         s1 = StraightLineStroke(QPoint(0, 20), QPoint(50, 20))
@@ -442,7 +503,9 @@ class TestEraseStrokesCommandUndo:
         assert redone is cmd
         assert history.strokes == (s1, s3)
 
-    def test_eraser_tool_batch_erase_undo_restores_z_order_including_crosshair(self) -> None:
+    def test_eraser_tool_batch_erase_undo_restores_z_order_including_crosshair(
+        self,
+    ) -> None:
         history = UndoRedoHistory()
         s0 = StraightLineStroke(QPoint(20, 50), QPoint(40, 50))
         s1 = StraightLineStroke(QPoint(20, 500), QPoint(40, 500))  # untouched

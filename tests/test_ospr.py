@@ -7,6 +7,7 @@ import threading
 import unittest
 from typing import Any
 
+import pytest
 from pynput import keyboard
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter
@@ -25,7 +26,6 @@ from ospr.models import (
     FreehandStroke,
     FullscreenCrosshairStroke,
     StraightLineStroke,
-    Stroke,
 )
 from ospr.overlay import OverlayMode, ScreenDrawingOverlayWindow
 from ospr.toolbar import FloatingToolbarWindow
@@ -69,7 +69,9 @@ class OsprTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         existing = QApplication.instance()
-        cls.qt_app = existing if isinstance(existing, QApplication) else QApplication([])
+        cls.qt_app = (
+            existing if isinstance(existing, QApplication) else QApplication([])
+        )
 
 
 class TestRulerTool(OsprTestCase):
@@ -119,7 +121,9 @@ class TestRulerTool(OsprTestCase):
         self.assertEqual(h_meas.length_px, 1000)
         self.assertEqual(h_meas.start_edge_px, 200)  # Left edge
         self.assertEqual(h_meas.end_edge_px, 2640)  # Right edge
-        self.assertEqual(h_meas.start_edge_px + h_meas.length_px + h_meas.end_edge_px, 3840)
+        self.assertEqual(
+            h_meas.start_edge_px + h_meas.length_px + h_meas.end_edge_px, 3840
+        )
 
         h_label: str = tool.format_measurement_label(h_meas)
         self.assertIn("Length: 1000px", h_label)
@@ -136,7 +140,9 @@ class TestRulerTool(OsprTestCase):
         self.assertEqual(v_meas.length_px, 600)
         self.assertEqual(v_meas.start_edge_px, 150)  # Top edge
         self.assertEqual(v_meas.end_edge_px, 870)  # Bottom edge
-        self.assertEqual(v_meas.start_edge_px + v_meas.length_px + v_meas.end_edge_px, 1620)
+        self.assertEqual(
+            v_meas.start_edge_px + v_meas.length_px + v_meas.end_edge_px, 1620
+        )
 
         v_label: str = tool.format_measurement_label(v_meas)
         self.assertIn("Length: 600px", v_label)
@@ -253,7 +259,9 @@ class TestEraserToolAndUndoRedoHistory(OsprTestCase):
         self.assertFalse(history.can_redo)
         self.assertEqual(history.strokes, (ruler, extra))
 
-    def test_eraser_click_and_drag_removes_all_stroke_types_including_crosshair(self) -> None:
+    def test_eraser_click_and_drag_removes_all_stroke_types_including_crosshair(
+        self,
+    ) -> None:
         history = UndoRedoHistory()
         freehand = FreehandStroke(points=(QPoint(50, 50), QPoint(80, 50)))
         line = StraightLineStroke(QPoint(150, 50), QPoint(190, 50))
@@ -325,7 +333,9 @@ class TestGlobalHotkeyListener(OsprTestCase):
         listener.toggle_drawing_mode_requested.connect(lambda: events.append("draw"))
         listener.toggle_ruler_mode_requested.connect(lambda: events.append("ruler"))
         listener.clear_canvas_requested.connect(lambda: events.append("clear"))
-        listener.toggle_crosshair_mode_requested.connect(lambda: events.append("crosshair"))
+        listener.toggle_crosshair_mode_requested.connect(
+            lambda: events.append("crosshair")
+        )
 
         listener.start()
         try:
@@ -367,14 +377,17 @@ class TestGlobalHotkeyListener(OsprTestCase):
             self.assertFalse(listener.is_listening)
             self.assertTrue(created_listeners[0].stopped)
 
+    @pytest.mark.os_hook
     def test_real_pynput_listener_runs_on_daemon_thread(self) -> None:
         listener = GlobalHotkeyListener()
         listener.start()
         try:
             self.assertTrue(listener.is_listening)
-            self.assertIsNotNone(listener.listener_thread)
-            self.assertTrue(listener.listener_thread.daemon)
-            self.assertTrue(listener.listener_thread.is_alive())
+            thread = listener.listener_thread
+            self.assertIsNotNone(thread)
+            assert thread is not None
+            self.assertTrue(thread.daemon)
+            self.assertTrue(thread.is_alive())
         finally:
             listener.stop()
             self.assertFalse(listener.is_listening)
@@ -385,11 +398,13 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
 
     def test_undo_redo_strictly_toolbar_buttons_only(self) -> None:
         fake_listeners: list[_FakeDaemonListener] = []
-        hotkey_listener = GlobalHotkeyListener(
-            listener_factory=lambda **kw: (
-                fake_listeners.append(_FakeDaemonListener(**kw)) or fake_listeners[-1]
-            )
-        )
+
+        def make_listener(**kw: Any) -> _FakeDaemonListener:
+            inst = _FakeDaemonListener(**kw)
+            fake_listeners.append(inst)
+            return inst
+
+        hotkey_listener = GlobalHotkeyListener(listener_factory=make_listener)
         app = OsprApplication(hotkey_listener=hotkey_listener)
         overlay: ScreenDrawingOverlayWindow = app.screen_drawing_overlay_window
         toolbar: FloatingToolbarWindow = app.floating_toolbar_window
@@ -466,8 +481,10 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
         )
         overlay.mouseReleaseEvent(ruler_release)
         self.assertEqual(len(app.history.strokes), 1)
-        self.assertIsInstance(app.history.strokes[0], AxisAlignedRulerStroke)
-        self.assertTrue(app.history.strokes[0].is_vertical)
+        committed_stroke = app.history.strokes[0]
+        self.assertIsInstance(committed_stroke, AxisAlignedRulerStroke)
+        assert isinstance(committed_stroke, AxisAlignedRulerStroke)
+        self.assertTrue(committed_stroke.is_vertical)
 
         # Undo and Redo via toolbar buttons
         toolbar.undo_button.click()
@@ -477,11 +494,13 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
 
     def test_hotkeys_wire_f1_f2_f3_f4_to_toolbar_and_overlay(self) -> None:
         fake_listeners: list[_FakeDaemonListener] = []
-        hotkey_listener = GlobalHotkeyListener(
-            listener_factory=lambda **kw: (
-                fake_listeners.append(_FakeDaemonListener(**kw)) or fake_listeners[-1]
-            )
-        )
+
+        def make_listener(**kw: Any) -> _FakeDaemonListener:
+            inst = _FakeDaemonListener(**kw)
+            fake_listeners.append(inst)
+            return inst
+
+        hotkey_listener = GlobalHotkeyListener(listener_factory=make_listener)
         app = OsprApplication(hotkey_listener=hotkey_listener)
         overlay = app.screen_drawing_overlay_window
         toolbar = app.floating_toolbar_window

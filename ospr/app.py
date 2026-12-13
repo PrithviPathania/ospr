@@ -35,8 +35,11 @@ class OsprApplication:
         arguments: list[str] = (
             command_line_arguments if command_line_arguments is not None else sys.argv
         )
-        self._qt_application: QApplication = QApplication.instance() or QApplication(
-            arguments
+        existing_app = QApplication.instance()
+        self._qt_application: QApplication = (
+            existing_app
+            if isinstance(existing_app, QApplication)
+            else QApplication(arguments)
         )
         self._qt_application.setApplicationName("OSPR")
         self._qt_application.setApplicationDisplayName("OSPR")
@@ -111,7 +114,10 @@ class OsprApplication:
 
     def _on_overlay_mode_changed(self, mode: OverlayMode) -> None:
         """Keep the floating toolbar stacked above the overlay when interactive."""
-        if mode is OverlayMode.INTERACTIVE and self._floating_toolbar_window.isVisible():
+        if (
+            mode is OverlayMode.INTERACTIVE
+            and self._floating_toolbar_window.isVisible()
+        ):
             self._floating_toolbar_window.raise_()
 
     @property

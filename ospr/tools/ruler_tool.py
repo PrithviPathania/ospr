@@ -184,7 +184,9 @@ class RulerTool(DrawingTool):
             y1: int = min(self._start_position.y(), self._end_position.y())
             y2: int = max(self._start_position.y(), self._end_position.y())
             bounds_top: int = self._screen_bounds.top()
-            bounds_bottom: int = self._screen_bounds.top() + self._screen_bounds.height()
+            bounds_bottom: int = (
+                self._screen_bounds.top() + self._screen_bounds.height()
+            )
 
             logical_length: int = y2 - y1
             logical_top_distance: int = max(0, y1 - bounds_top)

@@ -26,9 +26,9 @@ class FullscreenCrosshairTool(DrawingTool):
             on_stroke_committed: Optional callback invoked with the committed
                 ``FullscreenCrosshairStroke`` whenever the user clicks.
         """
-        self._on_stroke_committed: Callable[[FullscreenCrosshairStroke], None] | None = (
-            on_stroke_committed
-        )
+        self._on_stroke_committed: (
+            Callable[[FullscreenCrosshairStroke], None] | None
+        ) = on_stroke_committed
         self._cursor_position: QPoint | None = None
         self._last_committed_stroke: FullscreenCrosshairStroke | None = None
 
@@ -41,7 +41,9 @@ class FullscreenCrosshairTool(DrawingTool):
     @property
     def cursor_position(self) -> QPoint | None:
         """Return the current passive guide cursor position, or None if hidden."""
-        return QPoint(self._cursor_position) if self._cursor_position is not None else None
+        return (
+            QPoint(self._cursor_position) if self._cursor_position is not None else None
+        )
 
     @property
     def last_committed_stroke(self) -> FullscreenCrosshairStroke | None:
@@ -105,5 +107,9 @@ class FullscreenCrosshairTool(DrawingTool):
             return
 
         painter.setPen(self._pen_passive_guide)
-        painter.drawLine(0, self._cursor_position.y(), canvas_width, self._cursor_position.y())
-        painter.drawLine(self._cursor_position.x(), 0, self._cursor_position.x(), canvas_height)
+        painter.drawLine(
+            0, self._cursor_position.y(), canvas_width, self._cursor_position.y()
+        )
+        painter.drawLine(
+            self._cursor_position.x(), 0, self._cursor_position.x(), canvas_height
+        )

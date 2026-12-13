@@ -1,6 +1,6 @@
 # OSPR Security Review
 
-**Scope:** Entire OSPR codebase (`ospr/` package, `tests/`, and legacy prototype `screen_pen_pro.py`) and pinned runtime dependencies in `requirements.txt` (`PySide6==6.12.0`, `pynput==1.8.2`).  
+**Scope:** Entire OSPR codebase (`ospr/` package, `run.py`, and `tests/`) and pinned runtime dependencies in `requirements.txt` (`PySide6-Essentials==6.12.0`, `pynput==1.8.2`).  
 **Date:** 2026-12-12  
 **Overall Result:** **PASS** — No security vulnerabilities or policy violations found in application code or dependencies.
 
@@ -10,9 +10,9 @@ A full source and Python AST audit was performed across all 27 Python files in t
 
 | Security Check | Status | Findings & Verification |
 | :--- | :---: | :--- |
-| **No `eval`, `exec`, `pickle`, `subprocess`, or `os.system`** | **PASS** | Zero imports or invocations of `eval`, built-in `exec`, `compile`, `__import__`, `pickle`, `marshal`, `subprocess`, `os`, or `os.system`. *(Clarification: `self._qt_application.exec()` in `ospr/app.py` and `app.exec()` in `screen_pen_pro.py` invoke Qt's `QApplication.exec()` GUI event loop, not Python's built-in `exec()`.)* |
+| **No `eval`, `exec`, `pickle`, `subprocess`, or `os.system`** | **PASS** | Zero imports or invocations of `eval`, built-in `exec`, `compile`, `__import__`, `pickle`, `marshal`, `subprocess`, `os`, or `os.system`. *(Clarification: `self._qt_application.exec()` in `ospr/app.py` invokes Qt's `QApplication.exec()` GUI event loop, not Python's built-in `exec()`.)* |
 | **No network calls** | **PASS** | Strictly offline. Zero imports or usage of `socket`, `urllib`, `http`, `requests`, `httpx`, `aiohttp`, `ssl`, `QtNetwork`, `QtWebEngine`, or any telemetry/update mechanism. |
-| **No keylogging beyond the 4 configured hotkeys** | **PASS** | `ospr/hotkeys/global_hotkey_listener.py` defines a frozen `HotkeyBindings` dataclass restricted to four distinct keys (`F1` Toggle Drawing, `F2` Toggle Ruler, `F3` Clear All, `F4` Toggle Crosshair). `_handle_key_press()` performs a stateless comparison against those four bindings, emits typed Qt signals, and immediately discards all other keys without storing, buffering, caching, or logging them. `ScreenDrawingOverlayWindow` inspects only the `Shift` modifier for in-tool snapping/orientation. Legacy `screen_pen_pro.py` matches only `F1`–`F3`. |
+| **No keylogging beyond the 4 configured hotkeys** | **PASS** | `ospr/hotkeys/global_hotkey_listener.py` defines a frozen `HotkeyBindings` dataclass restricted to four distinct keys (`F1` Toggle Drawing, `F2` Toggle Ruler, `F3` Clear All, `F4` Toggle Crosshair). `_handle_key_press()` performs a stateless comparison against those four bindings, emits typed Qt signals, and immediately discards all other keys without storing, buffering, caching, or logging them. `ScreenDrawingOverlayWindow` inspects only the `Shift` modifier for in-tool snapping/orientation. |
 | **No hidden file access** | **PASS** | Zero file I/O, persistence, or registry access (`open`, `pathlib`, `os.open`, `shutil`, `tempfile`, `sqlite3`, `winreg`, `QFile`, `QSettings`). All strokes exist solely in memory for the current session. |
 
 ### Platform Interop Scope Note
@@ -24,12 +24,12 @@ A full source and Python AST audit was performed across all 27 Python files in t
 
 | Target | Lines Scanned | High | Medium | Low | Resolution / Explanation |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| `bandit -r ospr screen_pen_pro.py` | 3,099 | 0 | 0 | 0 | **Clean** — zero findings in application code (0 `#nosec` suppressions). |
-| `bandit -r ospr screen_pen_pro.py tests` | 3,898 | 0 | 0 | 118 | **Explained (no fix needed)** — all 118 Low findings are `B101: assert_used` exclusively in `tests/test_headless.py`, which are standard `pytest` test assertions and never execute in production code. |
+| `bandit -r ospr` | 2,422 | 0 | 0 | 0 | **Clean** — zero findings in application code (0 `#nosec` suppressions). |
+| `bandit -r ospr tests` | 3,341 | 0 | 0 | 118 | **Explained (no fix needed)** — all 118 Low findings are `B101: assert_used` exclusively in `tests/test_headless.py`, which are standard `pytest` test assertions and never execute in production code. |
 
 ### pip-audit (`pip-audit 2.10.1`)
 
 | Command | Result | Resolution / Explanation |
 | :--- | :--- | :--- |
-| `pip-audit -r requirements.txt` | **No known vulnerabilities found** | Both direct dependencies (`PySide6==6.12.0`, `pynput==1.8.2`) passed with zero advisories. |
-| `pip-audit` (full `.venv`) | **No known vulnerabilities found** | All resolved transitive runtime dependencies (`PySide6_Essentials==6.12.0`, `PySide6_Addons==6.12.0`, `PySide6_Pdf==6.12.0.140`, `PySide6_WebEngine==6.12.0.140`, `shiboken6==6.12.0`, `six==1.17.0`) passed with zero advisories. |
+| `pip-audit -r requirements.txt` | **No known vulnerabilities found** | Both direct dependencies (`PySide6-Essentials==6.12.0`, `pynput==1.8.2`) passed with zero advisories. |
+| `pip-audit` (full `.venv`) | **No known vulnerabilities found** | All resolved transitive runtime dependencies (`PySide6_Essentials==6.12.0`, `shiboken6==6.12.0`, `six==1.17.0`) passed with zero advisories. |

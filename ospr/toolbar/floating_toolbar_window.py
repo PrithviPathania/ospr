@@ -193,7 +193,9 @@ class FloatingToolbarWindow(QWidget):
         separator: QFrame = QFrame(self)
         separator.setFrameShape(QFrame.Shape.HLine)
         separator.setFixedHeight(2)
-        separator.setStyleSheet("background-color: rgba(255, 255, 255, 30); border: none;")
+        separator.setStyleSheet(
+            "background-color: rgba(255, 255, 255, 30); border: none;"
+        )
 
         # History & canvas action buttons (Undo/Redo strictly button-only; no hotkeys)
         self._undo_button: QPushButton = self._create_toolbar_button(

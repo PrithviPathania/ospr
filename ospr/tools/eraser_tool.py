@@ -77,7 +77,9 @@ class EraserTool(DrawingTool):
     @property
     def cursor_position(self) -> QPoint | None:
         """Return the current eraser cursor position, or None if hidden."""
-        return QPoint(self._cursor_position) if self._cursor_position is not None else None
+        return (
+            QPoint(self._cursor_position) if self._cursor_position is not None else None
+        )
 
     def clear_preview(self) -> None:
         """Hide the circular eraser preview indicator."""
@@ -170,7 +172,9 @@ class EraserTool(DrawingTool):
             return
 
         previous_point: QPoint = (
-            self._last_erase_position if self._last_erase_position is not None else point
+            self._last_erase_position
+            if self._last_erase_position is not None
+            else point
         )
         self._erase_along_segment(previous_point, point)
         self._last_erase_position = point
