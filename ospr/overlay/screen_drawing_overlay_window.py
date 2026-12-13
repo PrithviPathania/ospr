@@ -9,10 +9,10 @@ from collections.abc import Iterable
 from ctypes import wintypes
 from enum import Enum
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import (
     QColor,
-    QFont,
+    QCursor,
     QKeyEvent,
     QMouseEvent,
     QPainter,
@@ -24,13 +24,17 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
-from ospr.history.history_manager import HistoryAction, HistoryManager
+from ospr.history.commands import EraseStrokesCommand, HistoryCommand
+from ospr.history.undo_redo_history import UndoRedoHistory
 from ospr.models.axis_aligned_ruler_stroke import AxisAlignedRulerStroke
 from ospr.models.freehand_stroke import FreehandStroke
 from ospr.models.fullscreen_crosshair_stroke import FullscreenCrosshairStroke
 from ospr.models.straight_line_stroke import StraightLineStroke
 from ospr.models.stroke import Stroke
 from ospr.tools.drawing_tool import ToolType
+from ospr.tools.eraser_tool import EraserTool
+from ospr.tools.fullscreen_crosshair_tool import FullscreenCrosshairTool
+from ospr.tools.ruler_tool import RulerTool
 
 _GWL_EXSTYLE: int = -20
 _WS_EX_TRANSPARENT: int = 0x00000020
@@ -43,7 +47,6 @@ _SWP_FRAMECHANGED: int = 0x0020
 
 _DIRTY_RECT_PADDING: int = 12
 _ERASER_SEARCH_RADIUS: float = 18.0
-_RULER_HUD_VERTICAL_MARGIN: int = 44
 
 
 class OverlayMode(Enum):
@@ -132,19 +135,27 @@ class ScreenDrawingOverlayWindow(QWidget):
 
     def __init__(
         self,
-        history_manager: HistoryManager | None = None,
+        history: UndoRedoHistory | None = None,
         parent_widget: QWidget | None = None,
+        *,
+        history_manager: UndoRedoHistory | None = None,
+        eraser_radius: float = _ERASER_SEARCH_RADIUS,
     ) -> None:
         """Initialize the full-virtual-desktop transparent overlay window in STANDBY mode.
 
         Args:
-            history_manager: Optional shared HistoryManager for stroke storage and undo/redo.
+            history: Optional shared UndoRedoHistory for stroke storage and undo/redo.
             parent_widget: Optional parent widget.
+            history_manager: Backwards-compatible keyword alias for ``history``.
+            eraser_radius: Radius in logical pixels used by EraserTool.
         """
         super().__init__(parent_widget)
 
-        self._history_manager: HistoryManager = (
-            history_manager if history_manager is not None else HistoryManager()
+        resolved_history: UndoRedoHistory | None = (
+            history if history is not None else history_manager
+        )
+        self._history: UndoRedoHistory = (
+            resolved_history if resolved_history is not None else UndoRedoHistory()
         )
         self._mode: OverlayMode = OverlayMode.STANDBY
         self._active_tool: ToolType | None = None
@@ -157,7 +168,21 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         self._active_freehand_points: list[QPoint] = []
         self._active_freehand_path: QPainterPath = QPainterPath()
-        self._active_erased_batch: list[Stroke] = []
+
+        # Concrete interactive tools
+        self._ruler_tool: RulerTool = RulerTool(
+            on_stroke_committed=self._commit_stroke,
+        )
+        self._crosshair_tool: FullscreenCrosshairTool = FullscreenCrosshairTool(
+            on_stroke_committed=self._commit_stroke,
+        )
+        self._eraser_tool: EraserTool = EraserTool(
+            history=self._history,
+            radius=eraser_radius,
+            on_strokes_removed=self._repaint_strokes,
+            on_command_committed=self._on_eraser_command_committed,
+            on_redo_cleared=self._emit_history_state,
+        )
 
         self._pen_freehand: QPen = QPen(
             QColor(239, 68, 68, 240),
@@ -181,16 +206,6 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._pen_crosshair: QPen = QPen(
             QColor(168, 85, 247, 220),
             2,
-            Qt.PenStyle.DashLine,
-        )
-        self._pen_crosshair_guide: QPen = QPen(
-            QColor(168, 85, 247, 100),
-            1,
-            Qt.PenStyle.DotLine,
-        )
-        self._pen_ruler_guide: QPen = QPen(
-            QColor(14, 165, 233, 120),
-            1,
             Qt.PenStyle.DashLine,
         )
 
@@ -219,9 +234,29 @@ class ScreenDrawingOverlayWindow(QWidget):
         return self._active_tool
 
     @property
-    def history_manager(self) -> HistoryManager:
-        """Return the underlying stroke history manager."""
-        return self._history_manager
+    def history(self) -> UndoRedoHistory:
+        """Return the underlying command-pattern UndoRedoHistory."""
+        return self._history
+
+    @property
+    def history_manager(self) -> UndoRedoHistory:
+        """Return the underlying UndoRedoHistory (compatibility alias)."""
+        return self._history
+
+    @property
+    def ruler_tool(self) -> RulerTool:
+        """Return the RulerTool instance managed by the overlay."""
+        return self._ruler_tool
+
+    @property
+    def crosshair_tool(self) -> FullscreenCrosshairTool:
+        """Return the FullscreenCrosshairTool instance managed by the overlay."""
+        return self._crosshair_tool
+
+    @property
+    def eraser_tool(self) -> EraserTool:
+        """Return the EraserTool instance managed by the overlay."""
+        return self._eraser_tool
 
     @property
     def shift_pressed(self) -> bool:
@@ -264,6 +299,39 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._configure_virtual_desktop_geometry()
         self.update()
 
+    def _update_ruler_display_context(self, reference_point: QPoint) -> None:
+        """Resolve per-monitor screen bounds and HiDPI devicePixelRatio for RulerTool."""
+        global_point: QPoint = self.mapToGlobal(reference_point)
+        screen: QScreen | None = QApplication.screenAt(global_point)
+        if screen is None:
+            screen = self.screen() or QApplication.primaryScreen()
+
+        if screen is not None:
+            screen_geometry: QRect = screen.geometry()
+            screen_local: QRect = QRect(
+                self.mapFromGlobal(screen_geometry.topLeft()),
+                screen_geometry.size(),
+            )
+            if (
+                screen_local.contains(reference_point)
+                and self.width() >= screen_local.width()
+                and self.height() >= screen_local.height()
+            ):
+                screen_dpr: float = float(screen.devicePixelRatio())
+                if screen_dpr <= 0.0:
+                    screen_dpr = float(self.devicePixelRatioF())
+                self._ruler_tool.set_display_context(
+                    screen_bounds=screen_local,
+                    device_pixel_ratio=screen_dpr if screen_dpr > 0.0 else 1.0,
+                )
+                return
+
+        widget_dpr: float = float(self.devicePixelRatioF())
+        self._ruler_tool.set_display_context(
+            screen_bounds=self.rect(),
+            device_pixel_ratio=widget_dpr if widget_dpr > 0.0 else 1.0,
+        )
+
     def showEvent(self, event: QShowEvent) -> None:
         """Ensure native click-through state matches the current mode once shown."""
         super().showEvent(event)
@@ -282,6 +350,8 @@ class ScreenDrawingOverlayWindow(QWidget):
         is_standby: bool = mode is OverlayMode.STANDBY
         if is_standby:
             self._cancel_active_gesture()
+            self._crosshair_tool.clear_preview()
+            self._eraser_tool.clear_preview()
 
         self._apply_click_through_state(is_standby)
         self.mode_changed.emit(self._mode)
@@ -305,56 +375,78 @@ class ScreenDrawingOverlayWindow(QWidget):
             tool: The selected ToolType, or None to enter STANDBY mode.
         """
         previous_tool: ToolType | None = self._active_tool
-        self._active_tool = tool
         self._cancel_active_gesture()
+        self._crosshair_tool.clear_preview()
+        self._eraser_tool.clear_preview()
+        self._active_tool = tool
 
         target_mode: OverlayMode = (
             OverlayMode.INTERACTIVE if tool is not None else OverlayMode.STANDBY
         )
         self.set_mode(target_mode)
 
-        if previous_tool is ToolType.CROSSHAIR or tool is ToolType.CROSSHAIR:
+        if tool in (ToolType.CROSSHAIR, ToolType.ERASER):
+            local_cursor: QPoint = self.mapFromGlobal(QCursor.pos())
+            if self.rect().contains(local_cursor):
+                if tool is ToolType.CROSSHAIR:
+                    self._crosshair_tool.handle_mouse_move(local_cursor)
+                elif tool is ToolType.ERASER:
+                    self._eraser_tool.handle_mouse_move(local_cursor)
+
+        if previous_tool in (ToolType.CROSSHAIR, ToolType.ERASER) or tool in (
+            ToolType.CROSSHAIR,
+            ToolType.ERASER,
+        ):
             self.update()
 
     def _cancel_active_gesture(self) -> None:
-        """Reset any in-progress mouse drag state."""
+        """Reset any in-progress mouse drag state cleanly across all tools."""
         self._is_dragging = False
         self._active_freehand_points.clear()
         self._active_freehand_path = QPainterPath()
-        self._active_erased_batch.clear()
+        self._ruler_tool.cancel()
+        self._eraser_tool.cancel()
+
+    def _commit_stroke(self, stroke: Stroke) -> None:
+        """Commit a newly created stroke via AddStrokeCommand and emit history state."""
+        self._history.add_stroke(stroke)
+        self._emit_history_state()
+        self._repaint_strokes((stroke,))
+
+    def _on_eraser_command_committed(self, _command: EraseStrokesCommand) -> None:
+        """Notify toolbar listeners after EraserTool commits an EraseStrokesCommand."""
+        self._emit_history_state()
 
     def undo(self) -> None:
-        """Undo the most recent stroke action and repaint the affected region."""
-        action: HistoryAction | None = self._history_manager.undo()
-        if action is None:
+        """Undo the most recent command and repaint the affected region."""
+        command: HistoryCommand | None = self._history.undo()
+        if command is None:
             return
         self._emit_history_state()
-        self._repaint_strokes(action.strokes)
+        self._repaint_strokes(command.affected_strokes)
 
     def redo(self) -> None:
-        """Redo the most recently undone stroke action and repaint the affected region."""
-        action: HistoryAction | None = self._history_manager.redo()
-        if action is None:
+        """Redo the most recently undone command and repaint the affected region."""
+        command: HistoryCommand | None = self._history.redo()
+        if command is None:
             return
         self._emit_history_state()
-        self._repaint_strokes(action.strokes)
+        self._repaint_strokes(command.affected_strokes)
 
     def clear_all(self) -> None:
-        """Clear all strokes from the canvas as an undoable action."""
-        cleared_strokes: tuple[Stroke, ...] = (
-            self._history_manager.clear_all_strokes()
-        )
+        """Clear all strokes from the canvas via ClearAllStrokesCommand."""
         self._cancel_active_gesture()
-        if not cleared_strokes:
+        command: HistoryCommand | None = self._history.clear_all()
+        if command is None:
             return
         self._emit_history_state()
-        self._repaint_strokes(cleared_strokes)
+        self._repaint_strokes(command.affected_strokes)
 
     def _emit_history_state(self) -> None:
         """Notify listeners of current undo and redo availability."""
         self.history_state_changed.emit(
-            self._history_manager.can_undo,
-            self._history_manager.can_redo,
+            self._history.can_undo,
+            self._history.can_redo,
         )
 
     # --- Geometry & Dirty-Rect Helpers ---
@@ -386,32 +478,15 @@ class ScreenDrawingOverlayWindow(QWidget):
         )
 
     @staticmethod
-    def _line_dirty_rect(start: QPoint, end: QPoint, padding: int = _DIRTY_RECT_PADDING) -> QRect:
+    def _line_dirty_rect(
+        start: QPoint,
+        end: QPoint,
+        padding: int = _DIRTY_RECT_PADDING,
+    ) -> QRect:
         """Return a padded QRect enclosing the segment between start and end."""
-        return QRect(start, end).normalized().adjusted(-padding, -padding, padding, padding)
-
-    def _ruler_dirty_rect(self, start: QPoint, end: QPoint) -> QRect:
-        """Return a dirty QRect covering the horizontal ruler line, guides, and HUD pill."""
-        y: int = start.y()
-        top: int = max(0, y - _RULER_HUD_VERTICAL_MARGIN)
-        bottom: int = min(self.height(), y + _DIRTY_RECT_PADDING)
-        return QRect(0, top, self.width(), max(1, bottom - top))
-
-    def _crosshair_dirty_rects(self, center: QPoint, padding: int = _DIRTY_RECT_PADDING) -> tuple[QRect, QRect]:
-        """Return horizontal and vertical strip rects for a full-canvas crosshair."""
-        horizontal_strip: QRect = QRect(
-            0,
-            center.y() - padding,
-            self.width(),
-            padding * 2,
+        return QRect(start, end).normalized().adjusted(
+            -padding, -padding, padding, padding
         )
-        vertical_strip: QRect = QRect(
-            center.x() - padding,
-            0,
-            padding * 2,
-            self.height(),
-        )
-        return horizontal_strip, vertical_strip
 
     def _stroke_bounding_rect(self, stroke: Stroke) -> QRect | None:
         """Return the padded bounding QRect of a stroke, or None if it spans the full canvas."""
@@ -428,10 +503,18 @@ class ScreenDrawingOverlayWindow(QWidget):
     def _repaint_strokes(self, strokes: Iterable[Stroke]) -> None:
         """Repaint only the dirty region occupied by the given strokes."""
         dirty_region: QRect = QRect()
+        canvas_width: int = self.width()
+        canvas_height: int = self.height()
+
         for stroke in strokes:
             if isinstance(stroke, FullscreenCrosshairStroke):
-                horizontal_strip, vertical_strip = self._crosshair_dirty_rects(
-                    stroke.center_point
+                horizontal_strip, vertical_strip = (
+                    FullscreenCrosshairTool.dirty_rects_for_point(
+                        stroke.center_point,
+                        canvas_width,
+                        canvas_height,
+                        _DIRTY_RECT_PADDING,
+                    )
                 )
                 self.update(horizontal_strip)
                 self.update(vertical_strip)
@@ -475,7 +558,7 @@ class ScreenDrawingOverlayWindow(QWidget):
     # --- Input Event Handlers ---
 
     def _update_shift_state(self, is_shift_down: bool) -> None:
-        """Update tracked Shift state and refresh any active Draw preview immediately."""
+        """Update tracked Shift state and refresh Draw or Ruler previews immediately."""
         if is_shift_down == self._shift_pressed:
             return
 
@@ -495,6 +578,16 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         self._shift_pressed = is_shift_down
 
+        if self._active_tool is ToolType.RULER and self._ruler_tool.is_dragging:
+            previous_ruler_dirty: QRect = self._ruler_tool.preview_dirty_rect()
+            self._update_ruler_display_context(self._ruler_tool.start_position)
+            self._ruler_tool.set_vertical_mode(is_shift_down)
+            new_ruler_dirty: QRect = self._ruler_tool.preview_dirty_rect()
+            dirty_union: QRect = previous_ruler_dirty.united(new_ruler_dirty)
+            if not dirty_union.isEmpty():
+                self.update(dirty_union)
+            return
+
         if not self._is_dragging or self._active_tool is not ToolType.DRAW:
             return
 
@@ -511,13 +604,18 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         dirty_rect: QRect = self._line_dirty_rect(
             self._drag_start_position, previous_pos
-        ).united(self._line_dirty_rect(self._drag_start_position, self._current_position))
+        ).united(
+            self._line_dirty_rect(self._drag_start_position, self._current_position)
+        )
         if not previous_path_rect.isEmpty():
             dirty_rect = dirty_rect.united(previous_path_rect)
         self.update(dirty_rect)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        """Track Shift key press events to toggle 45-degree snapping mid-drag."""
+        """Track Shift key press events for Draw 45° snapping and vertical Ruler mode.
+
+        Strict constraint: Undo and Redo are NEVER bound to keyboard events.
+        """
         is_shift: bool = event.key() == Qt.Key.Key_Shift or bool(
             event.modifiers() & Qt.KeyboardModifier.ShiftModifier
         )
@@ -528,15 +626,38 @@ class ScreenDrawingOverlayWindow(QWidget):
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
-        """Track Shift key release events to update 45-degree snapping immediately."""
+        """Track Shift key release events to update Draw or Ruler orientation immediately."""
         if event.key() == Qt.Key.Key_Shift:
             self._update_shift_state(False)
             event.accept()
             return
         super().keyReleaseEvent(event)
 
+    def leaveEvent(self, event: QEvent) -> None:
+        """Clear passive cursor previews when the pointer leaves the overlay window."""
+        if self._active_tool is ToolType.CROSSHAIR:
+            previous_pos: QPoint | None = self._crosshair_tool.cursor_position
+            self._crosshair_tool.clear_preview()
+            if previous_pos is not None:
+                for strip in FullscreenCrosshairTool.dirty_rects_for_point(
+                    previous_pos,
+                    self.width(),
+                    self.height(),
+                    _DIRTY_RECT_PADDING,
+                ):
+                    self.update(strip)
+        elif self._active_tool is ToolType.ERASER:
+            previous_pos = self._eraser_tool.cursor_position
+            self._eraser_tool.clear_preview()
+            dirty_rect: QRect = self._eraser_tool.preview_dirty_rect_for_point(
+                previous_pos
+            )
+            if not dirty_rect.isEmpty():
+                self.update(dirty_rect)
+        super().leaveEvent(event)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        """Handle mouse press events for the active interactive tool."""
+        """Handle mouse press events by delegating to the active tool."""
         if (
             self._mode is not OverlayMode.INTERACTIVE
             or self._active_tool is None
@@ -551,27 +672,50 @@ class ScreenDrawingOverlayWindow(QWidget):
         )
 
         if self._active_tool is ToolType.ERASER:
-            self._is_dragging = True
-            self._active_erased_batch = []
-            self._erase_at(position)
+            previous_eraser_rect: QRect = (
+                self._eraser_tool.preview_dirty_rect_for_point(
+                    self._eraser_tool.cursor_position
+                )
+            )
+            self._eraser_tool.handle_mouse_press(position)
+            new_eraser_rect: QRect = self._eraser_tool.preview_dirty_rect_for_point(
+                position
+            )
+            dirty_rect: QRect = previous_eraser_rect.united(new_eraser_rect)
+            if not dirty_rect.isEmpty():
+                self.update(dirty_rect)
             event.accept()
             return
 
+        if self._active_tool is ToolType.CROSSHAIR:
+            self._crosshair_tool.handle_mouse_press(position)
+            event.accept()
+            return
+
+        if self._active_tool is ToolType.RULER:
+            if self._history.clear_redo_stack():
+                self._emit_history_state()
+            self._update_ruler_display_context(position)
+            self._ruler_tool.set_modifiers(event.modifiers())
+            self._ruler_tool.handle_mouse_press(position)
+            ruler_dirty: QRect = self._ruler_tool.preview_dirty_rect()
+            if not ruler_dirty.isEmpty():
+                self.update(ruler_dirty)
+            event.accept()
+            return
+
+        # ToolType.DRAW
+        if self._history.clear_redo_stack():
+            self._emit_history_state()
         self._is_dragging = True
         self._drag_start_position = position
         self._current_position = position
         self._active_freehand_points.clear()
         self._active_freehand_path = QPainterPath()
 
-        if self._active_tool is ToolType.DRAW and not self._shift_pressed:
-            dirty_rect: QRect = self._append_freehand_point(position)
+        if not self._shift_pressed:
+            dirty_rect = self._append_freehand_point(position)
             self.update(dirty_rect)
-        elif self._active_tool is ToolType.CROSSHAIR:
-            h_strip, v_strip = self._crosshair_dirty_rects(position)
-            self.update(h_strip)
-            self.update(v_strip)
-        elif self._active_tool is ToolType.RULER:
-            self.update(self._ruler_dirty_rect(position, position))
         else:
             self.update(self._line_dirty_rect(position, position))
 
@@ -589,86 +733,102 @@ class ScreenDrawingOverlayWindow(QWidget):
         )
 
         if self._active_tool is ToolType.ERASER:
-            if self._is_dragging:
-                self._erase_at(raw_position)
-                event.accept()
+            previous_rect: QRect = self._eraser_tool.preview_dirty_rect_for_point(
+                self._eraser_tool.cursor_position
+            )
+            self._eraser_tool.handle_mouse_move(raw_position)
+            new_rect: QRect = self._eraser_tool.preview_dirty_rect_for_point(
+                raw_position
+            )
+            dirty_rect: QRect = previous_rect.united(new_rect)
+            if not dirty_rect.isEmpty():
+                self.update(dirty_rect)
+            event.accept()
             return
 
-        if not self._is_dragging:
-            if self._active_tool is ToolType.CROSSHAIR:
-                previous_pos: QPoint = QPoint(self._current_position)
-                self._current_position = raw_position
-                for strip in (
-                    *self._crosshair_dirty_rects(previous_pos),
-                    *self._crosshair_dirty_rects(raw_position),
+        if self._active_tool is ToolType.CROSSHAIR:
+            previous_pos: QPoint | None = self._crosshair_tool.cursor_position
+            self._crosshair_tool.handle_mouse_move(raw_position)
+            if previous_pos is not None:
+                for strip in FullscreenCrosshairTool.dirty_rects_for_point(
+                    previous_pos,
+                    self.width(),
+                    self.height(),
+                    _DIRTY_RECT_PADDING,
                 ):
                     self.update(strip)
-                event.accept()
+            for strip in FullscreenCrosshairTool.dirty_rects_for_point(
+                raw_position,
+                self.width(),
+                self.height(),
+                _DIRTY_RECT_PADDING,
+            ):
+                self.update(strip)
+            event.accept()
             return
 
-        previous_pos = QPoint(self._current_position)
+        if self._active_tool is ToolType.RULER:
+            if not self._ruler_tool.is_dragging:
+                return
+            self._shift_pressed = shift_now
+            previous_ruler_dirty: QRect = self._ruler_tool.preview_dirty_rect()
+            self._update_ruler_display_context(self._ruler_tool.start_position)
+            self._ruler_tool.set_modifiers(event.modifiers())
+            self._ruler_tool.handle_mouse_move(raw_position)
+            new_ruler_dirty: QRect = self._ruler_tool.preview_dirty_rect()
+            dirty_union: QRect = previous_ruler_dirty.united(new_ruler_dirty)
+            if not dirty_union.isEmpty():
+                self.update(dirty_union)
+            event.accept()
+            return
+
+        if not self._is_dragging or self._active_tool is not ToolType.DRAW:
+            return
+
+        previous_draw_pos: QPoint = QPoint(self._current_position)
         previous_shift: bool = self._shift_pressed
         self._shift_pressed = shift_now
 
-        if self._active_tool is ToolType.RULER:
-            self._current_position = QPoint(
-                raw_position.x(),
-                self._drag_start_position.y(),
+        if self._shift_pressed:
+            self._current_position = self.snap_angle_45(
+                self._drag_start_position,
+                raw_position,
             )
-            self.update(
-                self._ruler_dirty_rect(
+            dirty_rect = self._line_dirty_rect(
+                self._drag_start_position,
+                previous_draw_pos,
+            ).united(
+                self._line_dirty_rect(
                     self._drag_start_position,
                     self._current_position,
                 )
             )
-        elif self._active_tool is ToolType.CROSSHAIR:
-            self._current_position = raw_position
-            for strip in (
-                *self._crosshair_dirty_rects(previous_pos),
-                *self._crosshair_dirty_rects(raw_position),
-            ):
-                self.update(strip)
-        elif self._active_tool is ToolType.DRAW:
-            if self._shift_pressed:
-                self._current_position = self.snap_angle_45(
-                    self._drag_start_position,
-                    raw_position,
+            if not previous_shift and not self._active_freehand_path.isEmpty():
+                path_rect: QRect = (
+                    self._active_freehand_path.controlPointRect()
+                    .toAlignedRect()
+                    .adjusted(
+                        -_DIRTY_RECT_PADDING,
+                        -_DIRTY_RECT_PADDING,
+                        _DIRTY_RECT_PADDING,
+                        _DIRTY_RECT_PADDING,
+                    )
                 )
-                dirty_rect: QRect = self._line_dirty_rect(
-                    self._drag_start_position,
-                    previous_pos,
-                ).united(
+                dirty_rect = dirty_rect.united(path_rect)
+            self.update(dirty_rect)
+        else:
+            self._current_position = raw_position
+            if previous_shift and not self._active_freehand_points:
+                self._append_freehand_point(self._drag_start_position)
+            dirty_rect = self._append_freehand_point(raw_position)
+            if previous_shift:
+                dirty_rect = dirty_rect.united(
                     self._line_dirty_rect(
                         self._drag_start_position,
-                        self._current_position,
+                        previous_draw_pos,
                     )
                 )
-                if not previous_shift and not self._active_freehand_path.isEmpty():
-                    path_rect: QRect = (
-                        self._active_freehand_path.controlPointRect()
-                        .toAlignedRect()
-                        .adjusted(
-                            -_DIRTY_RECT_PADDING,
-                            -_DIRTY_RECT_PADDING,
-                            _DIRTY_RECT_PADDING,
-                            _DIRTY_RECT_PADDING,
-                        )
-                    )
-                    dirty_rect = dirty_rect.united(path_rect)
-                self.update(dirty_rect)
-            else:
-                self._current_position = raw_position
-                if previous_shift and not self._active_freehand_points:
-                    self._append_freehand_point(self._drag_start_position)
-                dirty_rect = self._append_freehand_point(raw_position)
-                if previous_shift:
-                    dirty_rect = dirty_rect.united(
-                        self._line_dirty_rect(
-                            self._drag_start_position,
-                            previous_pos,
-                        )
-                    )
-                self.update(dirty_rect)
+            self.update(dirty_rect)
 
         event.accept()
 
@@ -678,67 +838,71 @@ class ScreenDrawingOverlayWindow(QWidget):
             self._mode is not OverlayMode.INTERACTIVE
             or self._active_tool is None
             or event.button() != Qt.MouseButton.LeftButton
-            or not self._is_dragging
         ):
             return
 
-        self._is_dragging = False
+        position: QPoint = event.position().toPoint()
+        self._raw_cursor_position = position
         self._shift_pressed = bool(
             event.modifiers() & Qt.KeyboardModifier.ShiftModifier
         )
 
         if self._active_tool is ToolType.ERASER:
-            if self._active_erased_batch:
-                self._history_manager.record_erase_batch(self._active_erased_batch)
-                self._active_erased_batch.clear()
-                self._emit_history_state()
+            self._eraser_tool.handle_mouse_release(position)
             event.accept()
             return
 
+        if self._active_tool is ToolType.CROSSHAIR:
+            self._crosshair_tool.handle_mouse_release(position)
+            event.accept()
+            return
+
+        if self._active_tool is ToolType.RULER:
+            if not self._ruler_tool.is_dragging:
+                return
+            previous_ruler_dirty: QRect = self._ruler_tool.preview_dirty_rect()
+            self._update_ruler_display_context(self._ruler_tool.start_position)
+            self._ruler_tool.set_modifiers(event.modifiers())
+            self._ruler_tool.handle_mouse_release(position)
+            if not previous_ruler_dirty.isEmpty():
+                self.update(previous_ruler_dirty)
+            event.accept()
+            return
+
+        if not self._is_dragging or self._active_tool is not ToolType.DRAW:
+            return
+
+        self._is_dragging = False
         committed_stroke: Stroke | None = None
         dirty_rect: QRect | None = None
 
-        if self._active_tool is ToolType.CROSSHAIR:
-            committed_stroke = FullscreenCrosshairStroke(
-                center_point=QPoint(self._current_position)
-            )
-        elif self._active_tool is ToolType.RULER:
-            committed_stroke = AxisAlignedRulerStroke(
-                start_point=QPoint(self._drag_start_position),
-                end_point=QPoint(self._current_position),
-            )
-            dirty_rect = self._ruler_dirty_rect(
+        if self._shift_pressed:
+            snapped_end: QPoint = self.snap_angle_45(
                 self._drag_start_position,
-                self._current_position,
+                self._raw_cursor_position,
             )
-        elif self._active_tool is ToolType.DRAW:
-            if self._shift_pressed:
-                snapped_end: QPoint = self.snap_angle_45(
-                    self._drag_start_position,
-                    self._raw_cursor_position,
-                )
-                committed_stroke = StraightLineStroke(
-                    start_point=QPoint(self._drag_start_position),
-                    end_point=snapped_end,
-                )
-                dirty_rect = self._line_dirty_rect(
-                    self._drag_start_position,
-                    snapped_end,
-                )
-            elif len(self._active_freehand_points) > 1:
-                final_path: QPainterPath = QPainterPath(self._active_freehand_path)
-                final_path.lineTo(QPointF(self._active_freehand_points[-1]))
-                committed_stroke = FreehandStroke(
-                    points=tuple(self._active_freehand_points),
-                    painter_path=final_path,
-                )
-                dirty_rect = committed_stroke.bounding_rect(_DIRTY_RECT_PADDING)
+            committed_stroke = StraightLineStroke(
+                start_point=QPoint(self._drag_start_position),
+                end_point=snapped_end,
+            )
+            dirty_rect = self._line_dirty_rect(
+                self._drag_start_position,
+                snapped_end,
+            )
+        elif len(self._active_freehand_points) > 1:
+            final_path: QPainterPath = QPainterPath(self._active_freehand_path)
+            final_path.lineTo(QPointF(self._active_freehand_points[-1]))
+            committed_stroke = FreehandStroke(
+                points=tuple(self._active_freehand_points),
+                painter_path=final_path,
+            )
+            dirty_rect = committed_stroke.bounding_rect(_DIRTY_RECT_PADDING)
 
         self._active_freehand_points.clear()
         self._active_freehand_path = QPainterPath()
 
         if committed_stroke is not None:
-            self._history_manager.record_stroke(committed_stroke)
+            self._history.add_stroke(committed_stroke)
             self._emit_history_state()
 
         if dirty_rect is not None and not dirty_rect.isEmpty():
@@ -748,24 +912,10 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         event.accept()
 
-    def _erase_at(self, cursor_position: QPoint) -> None:
-        """Erase all strokes intersecting the eraser radius around cursor_position."""
-        erased_now: list[Stroke] = []
-        for stroke in self._history_manager.strokes:
-            if stroke.hit_test(cursor_position, _ERASER_SEARCH_RADIUS):
-                erased_now.append(stroke)
-
-        for stroke in erased_now:
-            if self._history_manager.remove_stroke_immediately(stroke):
-                self._active_erased_batch.append(stroke)
-
-        if erased_now:
-            self._repaint_strokes(erased_now)
-
     # --- Rendering ---
 
     def paintEvent(self, event: QPaintEvent) -> None:
-        """Render committed strokes and active previews within the dirty event rect."""
+        """Render committed strokes and active tool previews within the dirty event rect."""
         dirty_rect: QRect = event.rect()
         painter: QPainter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -779,7 +929,7 @@ class ScreenDrawingOverlayWindow(QWidget):
         canvas_height: int = self.height()
 
         # 1. Render committed strokes intersecting the dirty rect
-        for stroke in self._history_manager.strokes:
+        for stroke in self._history.strokes:
             bounds: QRect | None = self._stroke_bounding_rect(stroke)
             if bounds is not None and not bounds.intersects(dirty_rect):
                 continue
@@ -799,18 +949,15 @@ class ScreenDrawingOverlayWindow(QWidget):
                 painter.drawLine(0, center.y(), canvas_width, center.y())
                 painter.drawLine(center.x(), 0, center.x(), canvas_height)
 
-        # 2. Render active in-progress gesture or passive crosshair guide
-        if self._is_dragging and self._active_tool is not None:
+        # 2. Render active tool preview
+        if self._mode is OverlayMode.INTERACTIVE and self._active_tool is not None:
             if self._active_tool is ToolType.RULER:
-                painter.setPen(self._pen_ruler)
-                painter.drawLine(self._drag_start_position, self._current_position)
-                self._draw_ruler_hud(painter)
+                self._ruler_tool.render_active_preview(painter)
             elif self._active_tool is ToolType.CROSSHAIR:
-                painter.setPen(self._pen_crosshair)
-                center = self._current_position
-                painter.drawLine(0, center.y(), canvas_width, center.y())
-                painter.drawLine(center.x(), 0, center.x(), canvas_height)
-            elif self._active_tool is ToolType.DRAW:
+                self._crosshair_tool.render_active_preview(painter)
+            elif self._active_tool is ToolType.ERASER:
+                self._eraser_tool.render_active_preview(painter)
+            elif self._active_tool is ToolType.DRAW and self._is_dragging:
                 if self._shift_pressed:
                     painter.setPen(self._pen_straight)
                     painter.drawLine(
@@ -820,46 +967,5 @@ class ScreenDrawingOverlayWindow(QWidget):
                 elif not self._active_freehand_path.isEmpty():
                     painter.setPen(self._pen_freehand)
                     painter.drawPath(self._active_freehand_path)
-        elif (
-            self._mode is OverlayMode.INTERACTIVE
-            and self._active_tool is ToolType.CROSSHAIR
-            and not self._current_position.isNull()
-        ):
-            painter.setPen(self._pen_crosshair_guide)
-            center = self._current_position
-            painter.drawLine(0, center.y(), canvas_width, center.y())
-            painter.drawLine(center.x(), 0, center.x(), canvas_height)
 
         painter.end()
-
-    def _draw_ruler_hud(self, painter: QPainter) -> None:
-        """Render the horizontal ruler guide extensions and pixel-distance HUD label."""
-        y: int = self._drag_start_position.y()
-        x1: int = min(self._drag_start_position.x(), self._current_position.x())
-        x2: int = max(self._drag_start_position.x(), self._current_position.x())
-
-        line_length: int = x2 - x1
-        left_distance: int = x1
-        right_distance: int = self.width() - x2
-
-        painter.setPen(self._pen_ruler_guide)
-        painter.drawLine(0, y, x1, y)
-        painter.drawLine(x2, y, self.width(), y)
-
-        painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        hud_text: str = (
-            f"Width: {line_length}px  |  Left: {left_distance}px  |  Right: {right_distance}px"
-        )
-
-        font_metrics = painter.fontMetrics()
-        pill_rect: QRect = font_metrics.boundingRect(hud_text).adjusted(
-            -10, -5, 10, 5
-        )
-        pill_rect.moveCenter(QPoint((x1 + x2) // 2, y - 24))
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(17, 24, 39, 220))
-        painter.drawRoundedRect(pill_rect, 5, 5)
-
-        painter.setPen(QColor(255, 255, 255))
-        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, hud_text)

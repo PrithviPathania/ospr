@@ -163,17 +163,17 @@ class FloatingToolbarWindow(QWidget):
         # Tool toggle buttons
         self._draw_button: QPushButton = self._create_toolbar_button(
             "✎",
-            "Draw (Hold Shift for 45° straight lines)",
+            "Draw (F1) — Hold Shift for 45° straight lines",
             checkable=True,
         )
         self._ruler_button: QPushButton = self._create_toolbar_button(
             "📏",
-            "Horizontal Ruler with Pixel Distance",
+            "Ruler (F2) — Hold Shift for vertical (physical px)",
             checkable=True,
         )
         self._crosshair_button: QPushButton = self._create_toolbar_button(
             "✛",
-            "Full-Screen Crosshair Guide",
+            "Full-Screen Crosshair (F4)",
             checkable=True,
         )
         self._eraser_button: QPushButton = self._create_toolbar_button(
@@ -195,7 +195,7 @@ class FloatingToolbarWindow(QWidget):
         separator.setFixedHeight(2)
         separator.setStyleSheet("background-color: rgba(255, 255, 255, 30); border: none;")
 
-        # History & canvas action buttons
+        # History & canvas action buttons (Undo/Redo strictly button-only; no hotkeys)
         self._undo_button: QPushButton = self._create_toolbar_button(
             "↶",
             "Undo",
@@ -208,7 +208,7 @@ class FloatingToolbarWindow(QWidget):
         )
         self._clear_all_button: QPushButton = self._create_toolbar_button(
             "🗑",
-            "Clear All Strokes",
+            "Clear All Strokes (F3)",
             checkable=False,
         )
 

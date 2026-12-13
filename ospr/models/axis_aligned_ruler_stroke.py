@@ -1,4 +1,4 @@
-"""Axis-aligned horizontal ruler stroke representation for OSPR."""
+"""Axis-aligned horizontal or vertical ruler stroke representation for OSPR."""
 
 from __future__ import annotations
 
@@ -11,19 +11,22 @@ from ospr.models.stroke import Stroke
 
 @dataclass(frozen=True, slots=True)
 class AxisAlignedRulerStroke(Stroke):
-    """An immutable horizontal ruler stroke displaying pixel distance between two endpoints."""
+    """An immutable axis-aligned ruler stroke (horizontal or vertical) between two endpoints."""
 
     start_point: QPoint = field(default_factory=QPoint)
     end_point: QPoint = field(default_factory=QPoint)
+    is_vertical: bool = False
 
     @property
     def pixel_distance(self) -> int:
-        """Calculate the absolute horizontal pixel distance of the ruler segment.
+        """Calculate the absolute logical pixel length of the axis-aligned ruler segment.
 
         Returns:
-            The distance in pixels along the horizontal axis.
+            The distance in logical pixels along the active axis (horizontal or vertical).
         """
-        return abs(self.end_point.x() - self.start_point.x())
+        delta_x: int = abs(self.end_point.x() - self.start_point.x())
+        delta_y: int = abs(self.end_point.y() - self.start_point.y())
+        return max(delta_x, delta_y)
 
     def hit_test(self, cursor_position: QPoint, search_radius: float) -> bool:
         """Determine whether the specified cursor position lies within the search radius of the ruler segment.

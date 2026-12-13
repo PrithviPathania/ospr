@@ -1,0 +1,534 @@
+"""Automated verification suite for OSPR tools, command-pattern history, and global hotkeys."""
+
+from __future__ import annotations
+
+import dataclasses
+import threading
+import unittest
+from typing import Any
+
+from pynput import keyboard
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter
+from PySide6.QtWidgets import QApplication
+
+from ospr.app import OsprApplication
+from ospr.history import (
+    AddStrokeCommand,
+    ClearAllStrokesCommand,
+    EraseStrokesCommand,
+    UndoRedoHistory,
+)
+from ospr.hotkeys import GlobalHotkeyListener, HotkeyBindings
+from ospr.models import (
+    AxisAlignedRulerStroke,
+    FreehandStroke,
+    FullscreenCrosshairStroke,
+    StraightLineStroke,
+    Stroke,
+)
+from ospr.overlay import OverlayMode, ScreenDrawingOverlayWindow
+from ospr.toolbar import FloatingToolbarWindow
+from ospr.tools import (
+    EraserTool,
+    FullscreenCrosshairTool,
+    RulerMeasurement,
+    RulerTool,
+    ToolType,
+)
+
+
+class _FakeDaemonListener(threading.Thread):
+    """Test double mimicking pynput.keyboard.Listener as a threading.Thread."""
+
+    def __init__(self, on_press: Any = None, **_kwargs: Any) -> None:
+        super().__init__(daemon=False)
+        self.on_press = on_press
+        self._stop_event = threading.Event()
+        self.stopped = False
+
+    def run(self) -> None:
+        self._stop_event.wait(timeout=2.0)
+
+    def stop(self) -> None:
+        self.stopped = True
+        self._stop_event.set()
+
+    def simulate_key_from_thread(self, key: Any) -> None:
+        """Invoke the on_press callback from a separate background daemon thread."""
+        worker = threading.Thread(target=self.on_press, args=(key,), daemon=True)
+        worker.start()
+        worker.join(timeout=1.0)
+
+
+class OsprTestCase(unittest.TestCase):
+    """Base test case ensuring a shared QApplication instance exists."""
+
+    qt_app: QApplication
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        existing = QApplication.instance()
+        cls.qt_app = existing if isinstance(existing, QApplication) else QApplication([])
+
+
+class TestRulerTool(OsprTestCase):
+    """Tests for RulerTool horizontal/vertical drawing and HiDPI physical-pixel HUD."""
+
+    def test_horizontal_default_and_vertical_modifier_switching(self) -> None:
+        committed: list[AxisAlignedRulerStroke] = []
+        tool = RulerTool(on_stroke_committed=committed.append)
+        tool.set_display_context(QRect(0, 0, 1920, 1080), device_pixel_ratio=1.0)
+
+        # Default click-drag draws a perfectly horizontal line
+        tool.handle_mouse_press(QPoint(100, 250))
+        tool.handle_mouse_move(QPoint(420, 610))
+        self.assertFalse(tool.is_vertical)
+        self.assertEqual(tool.end_position, QPoint(420, 250))
+
+        # Holding Shift mid-drag immediately switches to perfectly vertical line
+        tool.set_modifiers(Qt.KeyboardModifier.ShiftModifier)
+        self.assertTrue(tool.is_vertical)
+        self.assertEqual(tool.end_position, QPoint(100, 610))
+
+        # Releasing Shift mid-drag switches back to horizontal
+        tool.set_modifiers(Qt.KeyboardModifier.NoModifier)
+        self.assertFalse(tool.is_vertical)
+        self.assertEqual(tool.end_position, QPoint(420, 250))
+
+        # Switch vertical and release to commit
+        tool.set_vertical_mode(True)
+        tool.handle_mouse_release(QPoint(420, 610))
+        self.assertFalse(tool.is_dragging)
+        self.assertEqual(len(committed), 1)
+        self.assertTrue(committed[0].is_vertical)
+        self.assertEqual(committed[0].start_point, QPoint(100, 250))
+        self.assertEqual(committed[0].end_point, QPoint(100, 610))
+        self.assertEqual(committed[0].pixel_distance, 360)
+
+    def test_hidpi_physical_pixel_measurements_horizontal_and_vertical(self) -> None:
+        tool = RulerTool()
+        # 3840x2160 physical screen at 200% scaling -> 1920x1080 logical with dpr=2.0
+        tool.set_display_context(QRect(0, 0, 1920, 1080), device_pixel_ratio=2.0)
+
+        # Horizontal drag right-to-left (600 -> 100)
+        tool.handle_mouse_press(QPoint(600, 300))
+        tool.handle_mouse_move(QPoint(100, 450))
+        h_meas: RulerMeasurement = tool.compute_measurement()
+        self.assertFalse(h_meas.is_vertical)
+        self.assertEqual(h_meas.length_px, 1000)
+        self.assertEqual(h_meas.start_edge_px, 200)  # Left edge
+        self.assertEqual(h_meas.end_edge_px, 2640)  # Right edge
+        self.assertEqual(h_meas.start_edge_px + h_meas.length_px + h_meas.end_edge_px, 3840)
+
+        h_label: str = tool.format_measurement_label(h_meas)
+        self.assertIn("Length: 1000px", h_label)
+        self.assertIn("Left: 200px", h_label)
+        self.assertIn("Right: 2640px", h_label)
+
+        # Vertical drag at 150% scaling (dpr=1.5)
+        tool.set_display_context(QRect(0, 0, 1920, 1080), device_pixel_ratio=1.5)
+        tool.set_vertical_mode(True)
+        tool.handle_mouse_press(QPoint(500, 500))
+        tool.handle_mouse_move(QPoint(700, 100))
+        v_meas: RulerMeasurement = tool.compute_measurement()
+        self.assertTrue(v_meas.is_vertical)
+        self.assertEqual(v_meas.length_px, 600)
+        self.assertEqual(v_meas.start_edge_px, 150)  # Top edge
+        self.assertEqual(v_meas.end_edge_px, 870)  # Bottom edge
+        self.assertEqual(v_meas.start_edge_px + v_meas.length_px + v_meas.end_edge_px, 1620)
+
+        v_label: str = tool.format_measurement_label(v_meas)
+        self.assertIn("Length: 600px", v_label)
+        self.assertIn("Top: 150px", v_label)
+        self.assertIn("Bottom: 870px", v_label)
+
+    def test_multi_monitor_offset_bounds_and_preview_rendering(self) -> None:
+        tool = RulerTool()
+        # Secondary display offset at x=1920, width=1280, dpr=1.25 -> 1600 physical px wide
+        tool.set_display_context(QRect(1920, 0, 1280, 720), device_pixel_ratio=1.25)
+        tool.handle_mouse_press(QPoint(2020, 20))
+        tool.handle_mouse_move(QPoint(2420, 20))
+
+        meas: RulerMeasurement = tool.compute_measurement()
+        self.assertEqual(meas.length_px, 500)
+        self.assertEqual(meas.start_edge_px, 125)
+        self.assertEqual(meas.end_edge_px, 975)
+
+        # Render both horizontal (near top edge) and vertical (near right edge) to QImage
+        image = QImage(800, 600, QImage.Format.Format_ARGB32)
+        painter = QPainter(image)
+        tool.set_display_context(QRect(0, 0, 800, 600), device_pixel_ratio=2.0)
+        tool.handle_mouse_press(QPoint(100, 10))
+        tool.handle_mouse_move(QPoint(300, 10))
+        tool.render_active_preview(painter)
+        self.assertFalse(tool.preview_dirty_rect().isEmpty())
+
+        tool.set_vertical_mode(True)
+        tool.handle_mouse_press(QPoint(790, 100))
+        tool.handle_mouse_move(QPoint(790, 400))
+        tool.render_active_preview(painter)
+        self.assertFalse(tool.preview_dirty_rect().isEmpty())
+        painter.end()
+
+    def test_zero_length_click_does_not_commit(self) -> None:
+        committed: list[AxisAlignedRulerStroke] = []
+        tool = RulerTool(on_stroke_committed=committed.append)
+        tool.handle_mouse_press(QPoint(50, 50))
+        tool.handle_mouse_release(QPoint(50, 50))
+        self.assertEqual(len(committed), 0)
+
+
+class TestFullscreenCrosshairTool(OsprTestCase):
+    """Tests for FullscreenCrosshairTool passive guide and click-to-commit."""
+
+    def test_passive_guide_and_click_commit(self) -> None:
+        committed: list[FullscreenCrosshairStroke] = []
+        tool = FullscreenCrosshairTool(on_stroke_committed=committed.append)
+
+        # Moving cursor updates passive dotted guide without committing
+        tool.handle_mouse_move(QPoint(320, 240))
+        self.assertEqual(tool.cursor_position, QPoint(320, 240))
+        self.assertEqual(len(committed), 0)
+
+        # Render passive guide onto QImage
+        image = QImage(640, 480, QImage.Format.Format_ARGB32)
+        painter = QPainter(image)
+        tool.render_active_preview(painter)
+        painter.end()
+
+        # Clicking commits a FullscreenCrosshairStroke at the clicked point
+        tool.handle_mouse_press(QPoint(320, 240))
+        self.assertEqual(len(committed), 1)
+        self.assertEqual(committed[0].center_point, QPoint(320, 240))
+
+        # Releasing after click does not create a duplicate stroke
+        tool.handle_mouse_release(QPoint(320, 240))
+        self.assertEqual(len(committed), 1)
+
+
+class TestEraserToolAndUndoRedoHistory(OsprTestCase):
+    """Tests for EraserTool and Command-pattern UndoRedoHistory."""
+
+    def test_command_pattern_add_erase_clear_and_redo_clearing(self) -> None:
+        history = UndoRedoHistory()
+        line = StraightLineStroke(QPoint(10, 10), QPoint(100, 10))
+        ruler = AxisAlignedRulerStroke(QPoint(10, 50), QPoint(200, 50))
+        cross = FullscreenCrosshairStroke(QPoint(300, 300))
+
+        # AddStrokeCommand
+        history.execute(AddStrokeCommand(history.stroke_list, line))
+        history.execute(AddStrokeCommand(history.stroke_list, ruler))
+        history.execute(AddStrokeCommand(history.stroke_list, cross))
+        self.assertEqual(history.strokes, (line, ruler, cross))
+        self.assertTrue(history.can_undo)
+        self.assertFalse(history.can_redo)
+
+        # EraseStrokesCommand stores removed strokes and restores them on undo
+        erase_cmd = EraseStrokesCommand(history.stroke_list, [line, cross])
+        history.execute(erase_cmd)
+        self.assertEqual(history.strokes, (ruler,))
+        self.assertEqual(erase_cmd.erased_strokes, (line, cross))
+
+        history.undo()
+        self.assertEqual(history.strokes, (line, ruler, cross))
+        self.assertTrue(history.can_redo)
+
+        history.redo()
+        self.assertEqual(history.strokes, (ruler,))
+
+        # ClearAllStrokesCommand
+        clear_cmd = ClearAllStrokesCommand(history.stroke_list)
+        history.execute(clear_cmd)
+        self.assertEqual(history.strokes, ())
+        self.assertEqual(clear_cmd.cleared_strokes, (ruler,))
+
+        history.undo()
+        self.assertEqual(history.strokes, (ruler,))
+        self.assertTrue(history.can_redo)
+
+        # Starting/executing a new action clears the redo stack
+        extra = StraightLineStroke(QPoint(0, 0), QPoint(50, 50))
+        history.execute(AddStrokeCommand(history.stroke_list, extra))
+        self.assertFalse(history.can_redo)
+        self.assertEqual(history.strokes, (ruler, extra))
+
+    def test_eraser_click_and_drag_removes_all_stroke_types_including_crosshair(self) -> None:
+        history = UndoRedoHistory()
+        freehand = FreehandStroke(points=(QPoint(50, 50), QPoint(80, 50)))
+        line = StraightLineStroke(QPoint(150, 50), QPoint(190, 50))
+        ruler = AxisAlignedRulerStroke(QPoint(250, 50), QPoint(290, 50))
+        crosshair = FullscreenCrosshairStroke(QPoint(400, 400))
+        untouched = StraightLineStroke(QPoint(10, 500), QPoint(40, 500))
+
+        for s in (freehand, line, ruler, crosshair, untouched):
+            history.add_stroke(s)
+
+        eraser = EraserTool(history=history, radius=15.0)
+
+        # Click near crosshair vertical axis (x=400, y=20) removes crosshair
+        eraser.handle_mouse_press(QPoint(405, 20))
+        eraser.handle_mouse_release(QPoint(405, 20))
+        self.assertNotIn(crosshair, history.strokes)
+        self.assertIn(untouched, history.strokes)
+
+        # Undo restores the crosshair in its exact original index
+        history.undo()
+        self.assertEqual(history.strokes, (freehand, line, ruler, crosshair, untouched))
+
+        # Drag across freehand, line, ruler, and crosshair vertical line in one gesture
+        eraser.handle_mouse_press(QPoint(60, 50))
+        eraser.handle_mouse_move(QPoint(405, 50))
+        eraser.handle_mouse_release(QPoint(405, 50))
+        self.assertEqual(history.strokes, (untouched,))
+        # Redo stack from previous undo was cleared by new erase action
+        self.assertFalse(history.can_redo)
+
+        # Single undo restores all 4 strokes erased in the drag in exact original order
+        history.undo()
+        self.assertEqual(history.strokes, (freehand, line, ruler, crosshair, untouched))
+
+        # Single redo erases all 4 again
+        history.redo()
+        self.assertEqual(history.strokes, (untouched,))
+
+
+class TestGlobalHotkeyListener(OsprTestCase):
+    """Tests for pynput GlobalHotkeyListener daemon thread, bindings, and input safety."""
+
+    def test_bindings_dataclass_defaults_and_validation(self) -> None:
+        self.assertTrue(dataclasses.is_dataclass(HotkeyBindings))
+        defaults = HotkeyBindings()
+        self.assertEqual(defaults.toggle_drawing, keyboard.Key.f1)
+        self.assertEqual(defaults.toggle_ruler, keyboard.Key.f2)
+        self.assertEqual(defaults.clear_all, keyboard.Key.f3)
+        self.assertEqual(defaults.toggle_crosshair, keyboard.Key.f4)
+        self.assertEqual(
+            {f.name for f in dataclasses.fields(HotkeyBindings)},
+            {"toggle_drawing", "toggle_ruler", "clear_all", "toggle_crosshair"},
+        )
+
+        # Duplicate keys rejected
+        with self.assertRaises(ValueError):
+            HotkeyBindings(toggle_drawing=keyboard.Key.f1, toggle_ruler=keyboard.Key.f1)
+
+    def test_daemon_thread_signals_only_and_never_stores_other_keys(self) -> None:
+        created_listeners: list[_FakeDaemonListener] = []
+
+        def factory(**kwargs: Any) -> _FakeDaemonListener:
+            inst = _FakeDaemonListener(**kwargs)
+            created_listeners.append(inst)
+            return inst
+
+        listener = GlobalHotkeyListener(listener_factory=factory)
+        events: list[str] = []
+        listener.toggle_drawing_mode_requested.connect(lambda: events.append("draw"))
+        listener.toggle_ruler_mode_requested.connect(lambda: events.append("ruler"))
+        listener.clear_canvas_requested.connect(lambda: events.append("clear"))
+        listener.toggle_crosshair_mode_requested.connect(lambda: events.append("crosshair"))
+
+        listener.start()
+        try:
+            self.assertTrue(listener.is_listening)
+            self.assertEqual(len(created_listeners), 1)
+            thread = created_listeners[0]
+            self.assertTrue(thread.daemon)
+
+            # Bound keys from background thread emit Qt signals
+            thread.simulate_key_from_thread(keyboard.Key.f1)
+            thread.simulate_key_from_thread(keyboard.Key.f2)
+            thread.simulate_key_from_thread(keyboard.Key.f3)
+            thread.simulate_key_from_thread(keyboard.Key.f4)
+            self.qt_app.processEvents()
+            self.assertEqual(events, ["draw", "ruler", "clear", "crosshair"])
+
+            # Unbound / sensitive keys (letters, Ctrl+Z, F5, space) are ignored & NEVER stored
+            secret_keys: list[Any] = [
+                keyboard.KeyCode.from_char("p"),
+                keyboard.KeyCode.from_char("a"),
+                keyboard.KeyCode.from_char("s"),
+                keyboard.KeyCode.from_char("z"),
+                keyboard.Key.ctrl_l,
+                keyboard.Key.f5,
+                keyboard.Key.space,
+                None,
+            ]
+            for key in secret_keys:
+                thread.simulate_key_from_thread(key)
+            self.qt_app.processEvents()
+
+            self.assertEqual(events, ["draw", "ruler", "clear", "crosshair"])
+            # Verify no attribute on listener stores any pressed key
+            for attr_value in listener.__dict__.values():
+                if isinstance(attr_value, (list, set, tuple, dict)):
+                    self.assertEqual(len(attr_value), 0)
+        finally:
+            listener.stop()
+            self.assertFalse(listener.is_listening)
+            self.assertTrue(created_listeners[0].stopped)
+
+    def test_real_pynput_listener_runs_on_daemon_thread(self) -> None:
+        listener = GlobalHotkeyListener()
+        listener.start()
+        try:
+            self.assertTrue(listener.is_listening)
+            self.assertIsNotNone(listener.listener_thread)
+            self.assertTrue(listener.listener_thread.daemon)
+            self.assertTrue(listener.listener_thread.is_alive())
+        finally:
+            listener.stop()
+            self.assertFalse(listener.is_listening)
+
+
+class TestAppIntegrationAndStrictConstraints(OsprTestCase):
+    """End-to-end tests of OsprApplication, overlay, toolbar, and strict constraints."""
+
+    def test_undo_redo_strictly_toolbar_buttons_only(self) -> None:
+        fake_listeners: list[_FakeDaemonListener] = []
+        hotkey_listener = GlobalHotkeyListener(
+            listener_factory=lambda **kw: (
+                fake_listeners.append(_FakeDaemonListener(**kw)) or fake_listeners[-1]
+            )
+        )
+        app = OsprApplication(hotkey_listener=hotkey_listener)
+        overlay: ScreenDrawingOverlayWindow = app.screen_drawing_overlay_window
+        toolbar: FloatingToolbarWindow = app.floating_toolbar_window
+
+        # Verify Undo and Redo buttons have NO shortcuts configured
+        self.assertTrue(toolbar.undo_button.shortcut().isEmpty())
+        self.assertTrue(toolbar.redo_button.shortcut().isEmpty())
+
+        # Add a stroke via crosshair click
+        toolbar.toggle_tool(ToolType.CROSSHAIR)
+        self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
+        press = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(200, 150),
+            QPointF(200, 150),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        overlay.mousePressEvent(press)
+        self.assertEqual(len(app.history.strokes), 1)
+        self.assertTrue(toolbar.undo_button.isEnabled())
+        self.assertFalse(toolbar.redo_button.isEnabled())
+
+        # Ctrl+Z / Ctrl+Y on overlay or toolbar must NOT trigger undo/redo
+        for key in (Qt.Key.Key_Z, Qt.Key.Key_Y):
+            ctrl_event = QKeyEvent(
+                QEvent.Type.KeyPress,
+                key,
+                Qt.KeyboardModifier.ControlModifier,
+            )
+            overlay.keyPressEvent(ctrl_event)
+            toolbar.keyPressEvent(ctrl_event)
+        self.assertEqual(len(app.history.strokes), 1)
+
+        # Clicking Undo button works
+        toolbar.undo_button.click()
+        self.assertEqual(len(app.history.strokes), 0)
+        self.assertFalse(toolbar.undo_button.isEnabled())
+        self.assertTrue(toolbar.redo_button.isEnabled())
+
+        # Starting a new Ruler drag clears the redo stack immediately
+        toolbar.toggle_tool(ToolType.RULER)
+        ruler_press = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(50, 80),
+            QPointF(50, 80),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        overlay.mousePressEvent(ruler_press)
+        self.assertFalse(app.history.can_redo)
+        self.assertFalse(toolbar.redo_button.isEnabled())
+
+        ruler_move = QMouseEvent(
+            QEvent.Type.MouseMove,
+            QPointF(250, 140),
+            QPointF(250, 140),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+        overlay.mouseMoveEvent(ruler_move)
+        self.assertTrue(overlay.ruler_tool.is_vertical)
+
+        ruler_release = QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(250, 140),
+            QPointF(250, 140),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+        overlay.mouseReleaseEvent(ruler_release)
+        self.assertEqual(len(app.history.strokes), 1)
+        self.assertIsInstance(app.history.strokes[0], AxisAlignedRulerStroke)
+        self.assertTrue(app.history.strokes[0].is_vertical)
+
+        # Undo and Redo via toolbar buttons
+        toolbar.undo_button.click()
+        self.assertEqual(len(app.history.strokes), 0)
+        toolbar.redo_button.click()
+        self.assertEqual(len(app.history.strokes), 1)
+
+    def test_hotkeys_wire_f1_f2_f3_f4_to_toolbar_and_overlay(self) -> None:
+        fake_listeners: list[_FakeDaemonListener] = []
+        hotkey_listener = GlobalHotkeyListener(
+            listener_factory=lambda **kw: (
+                fake_listeners.append(_FakeDaemonListener(**kw)) or fake_listeners[-1]
+            )
+        )
+        app = OsprApplication(hotkey_listener=hotkey_listener)
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+
+        hotkey_listener.start()
+        try:
+            thread = fake_listeners[0]
+            self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+
+            # F1 toggles Drawing ON, then OFF
+            thread.simulate_key_from_thread(keyboard.Key.f1)
+            self.qt_app.processEvents()
+            self.assertEqual(toolbar.active_tool, ToolType.DRAW)
+            self.assertEqual(overlay.active_tool, ToolType.DRAW)
+            self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
+
+            thread.simulate_key_from_thread(keyboard.Key.f1)
+            self.qt_app.processEvents()
+            self.assertIsNone(toolbar.active_tool)
+            self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+
+            # F2 toggles Ruler
+            thread.simulate_key_from_thread(keyboard.Key.f2)
+            self.qt_app.processEvents()
+            self.assertEqual(toolbar.active_tool, ToolType.RULER)
+            self.assertEqual(overlay.active_tool, ToolType.RULER)
+
+            # F4 switches to Crosshair
+            thread.simulate_key_from_thread(keyboard.Key.f4)
+            self.qt_app.processEvents()
+            self.assertEqual(toolbar.active_tool, ToolType.CROSSHAIR)
+            self.assertEqual(overlay.active_tool, ToolType.CROSSHAIR)
+
+            # Add stroke then F3 clears all (and is undoable via toolbar button)
+            app.history.add_stroke(FullscreenCrosshairStroke(QPoint(100, 100)))
+            self.assertEqual(len(app.history.strokes), 1)
+
+            thread.simulate_key_from_thread(keyboard.Key.f3)
+            self.qt_app.processEvents()
+            self.assertEqual(len(app.history.strokes), 0)
+            self.assertTrue(toolbar.undo_button.isEnabled())
+
+            toolbar.undo_button.click()
+            self.assertEqual(len(app.history.strokes), 1)
+        finally:
+            hotkey_listener.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()
