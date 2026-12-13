@@ -42,8 +42,10 @@ pip install -r requirements.txt
 
 ### Running OSPR
 
+**Running the app:** `python run.py` (or `python -m ospr`)
+
 ```bash
-python -m ospr
+python run.py
 ```
 
 ### Running Tests
