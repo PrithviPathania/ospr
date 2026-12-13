@@ -2,13 +2,64 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QMouseEvent, QScreen
-from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ospr.tools.drawing_tool import ToolType
+
+_TOOLBAR_BUTTON_STYLESHEET: str = """
+QPushButton {
+    background-color: rgba(30, 30, 35, 230);
+    color: #d1d5db;
+    border: 1px solid rgba(255, 255, 255, 30);
+    border-radius: 8px;
+    font-size: 18px;
+    font-weight: bold;
+}
+QPushButton:hover {
+    background-color: rgba(50, 50, 60, 240);
+    border-color: rgba(255, 255, 255, 70);
+}
+QPushButton:checked {
+    background-color: #2563eb;
+    color: #ffffff;
+    border: 1px solid #60a5fa;
+}
+QPushButton:disabled {
+    background-color: rgba(20, 20, 25, 110);
+    color: rgba(255, 255, 255, 45);
+    border: 1px solid rgba(255, 255, 255, 12);
+}
+"""
+
+_DRAG_HANDLE_STYLESHEET: str = """
+QLabel {
+    background-color: rgba(30, 30, 35, 210);
+    color: rgba(209, 213, 219, 150);
+    border: 1px solid rgba(255, 255, 255, 25);
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 2px 0px;
+}
+"""
 
 
 class FloatingToolbarWindow(QWidget):
     """Floating draggable toolbar palette providing tool selection and canvas actions."""
+
+    tool_changed: Signal = Signal(object)
+    undo_requested: Signal = Signal()
+    redo_requested: Signal = Signal()
+    clear_all_requested: Signal = Signal()
 
     def __init__(self, parent_widget: QWidget | None = None) -> None:
         """Initialize the floating toolbar window.
@@ -18,7 +69,7 @@ class FloatingToolbarWindow(QWidget):
         """
         super().__init__(parent_widget)
 
-        self.setWindowTitle("OSPR")
+        self.setWindowTitle("OSPR Toolbar")
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -27,22 +78,224 @@ class FloatingToolbarWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
         self._mouse_drag_start_position: QPoint = QPoint()
+        self._tool_buttons: dict[ToolType, QPushButton] = {}
+        self._drawing_tool_types: tuple[ToolType, ...] = (
+            ToolType.DRAW,
+            ToolType.RULER,
+            ToolType.CROSSHAIR,
+        )
+
         self._initialize_user_interface()
         self._position_toolbar_on_screen()
 
+    @property
+    def draw_button(self) -> QPushButton:
+        """Return the Draw toggle button."""
+        return self._draw_button
+
+    @property
+    def ruler_button(self) -> QPushButton:
+        """Return the Ruler toggle button."""
+        return self._ruler_button
+
+    @property
+    def crosshair_button(self) -> QPushButton:
+        """Return the Crosshair toggle button."""
+        return self._crosshair_button
+
+    @property
+    def eraser_button(self) -> QPushButton:
+        """Return the Eraser toggle button."""
+        return self._eraser_button
+
+    @property
+    def undo_button(self) -> QPushButton:
+        """Return the Undo action button."""
+        return self._undo_button
+
+    @property
+    def redo_button(self) -> QPushButton:
+        """Return the Redo action button."""
+        return self._redo_button
+
+    @property
+    def clear_all_button(self) -> QPushButton:
+        """Return the Clear All action button."""
+        return self._clear_all_button
+
+    @property
+    def active_tool(self) -> ToolType | None:
+        """Return the currently checked ToolType, or None if no tool is selected."""
+        for tool_type, button in self._tool_buttons.items():
+            if button.isChecked():
+                return tool_type
+        return None
+
+    def _create_toolbar_button(
+        self,
+        label_text: str,
+        tooltip_text: str,
+        checkable: bool,
+    ) -> QPushButton:
+        """Create a uniformly styled toolbar button."""
+        button: QPushButton = QPushButton(label_text, self)
+        button.setCheckable(checkable)
+        button.setFixedSize(46, 46)
+        button.setToolTip(tooltip_text)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.setStyleSheet(_TOOLBAR_BUTTON_STYLESHEET)
+        return button
+
     def _initialize_user_interface(self) -> None:
-        """Initialize layout and container widgets."""
+        """Initialize layout, drag handle, tool toggle buttons, and history action buttons."""
         layout: QVBoxLayout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
+
+        drag_handle: QLabel = QLabel("⋮⋮", self)
+        drag_handle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        drag_handle.setFixedSize(46, 18)
+        drag_handle.setToolTip("Drag to move toolbar")
+        drag_handle.setStyleSheet(_DRAG_HANDLE_STYLESHEET)
+        drag_handle.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout.addWidget(drag_handle)
+
+        # Tool toggle buttons
+        self._draw_button: QPushButton = self._create_toolbar_button(
+            "✎",
+            "Draw (Hold Shift for 45° straight lines)",
+            checkable=True,
+        )
+        self._ruler_button: QPushButton = self._create_toolbar_button(
+            "📏",
+            "Horizontal Ruler with Pixel Distance",
+            checkable=True,
+        )
+        self._crosshair_button: QPushButton = self._create_toolbar_button(
+            "✛",
+            "Full-Screen Crosshair Guide",
+            checkable=True,
+        )
+        self._eraser_button: QPushButton = self._create_toolbar_button(
+            "⌫",
+            "Eraser (Click or drag over strokes)",
+            checkable=True,
+        )
+
+        self._tool_buttons = {
+            ToolType.DRAW: self._draw_button,
+            ToolType.RULER: self._ruler_button,
+            ToolType.CROSSHAIR: self._crosshair_button,
+            ToolType.ERASER: self._eraser_button,
+        }
+
+        # Separator between tool toggles and history/canvas actions
+        separator: QFrame = QFrame(self)
+        separator.setFrameShape(QFrame.Shape.HLine)
+        separator.setFixedHeight(2)
+        separator.setStyleSheet("background-color: rgba(255, 255, 255, 30); border: none;")
+
+        # History & canvas action buttons
+        self._undo_button: QPushButton = self._create_toolbar_button(
+            "↶",
+            "Undo",
+            checkable=False,
+        )
+        self._redo_button: QPushButton = self._create_toolbar_button(
+            "↷",
+            "Redo",
+            checkable=False,
+        )
+        self._clear_all_button: QPushButton = self._create_toolbar_button(
+            "🗑",
+            "Clear All Strokes",
+            checkable=False,
+        )
+
+        # Undo and Redo start visually dimmed and disabled until history exists
+        self.set_history_state(can_undo=False, can_redo=False)
+
+        # Wire tool toggle buttons
+        self._draw_button.toggled.connect(
+            lambda checked: self._on_tool_button_toggled(ToolType.DRAW, checked)
+        )
+        self._ruler_button.toggled.connect(
+            lambda checked: self._on_tool_button_toggled(ToolType.RULER, checked)
+        )
+        self._crosshair_button.toggled.connect(
+            lambda checked: self._on_tool_button_toggled(ToolType.CROSSHAIR, checked)
+        )
+        self._eraser_button.toggled.connect(
+            lambda checked: self._on_tool_button_toggled(ToolType.ERASER, checked)
+        )
+
+        # Wire action buttons
+        self._undo_button.clicked.connect(self.undo_requested.emit)
+        self._redo_button.clicked.connect(self.redo_requested.emit)
+        self._clear_all_button.clicked.connect(self.clear_all_requested.emit)
+
+        for widget in (
+            self._draw_button,
+            self._ruler_button,
+            self._crosshair_button,
+            self._eraser_button,
+            separator,
+            self._undo_button,
+            self._redo_button,
+            self._clear_all_button,
+        ):
+            layout.addWidget(widget)
+
+    def _on_tool_button_toggled(self, tool_type: ToolType, checked: bool) -> None:
+        """Enforce mutual exclusion between Eraser and drawing tools, and emit tool_changed."""
+        if checked:
+            for other_type, other_button in self._tool_buttons.items():
+                if other_type is not tool_type and other_button.isChecked():
+                    other_button.blockSignals(True)
+                    other_button.setChecked(False)
+                    other_button.blockSignals(False)
+
+        self.tool_changed.emit(self.active_tool)
+
+    def select_tool(self, tool_type: ToolType | None) -> None:
+        """Programmatically select a tool, or pass None to deselect all tools (STANDBY).
+
+        Args:
+            tool_type: The ToolType to activate, or None to deselect everything.
+        """
+        for candidate_type, button in self._tool_buttons.items():
+            should_check: bool = candidate_type is tool_type
+            if button.isChecked() != should_check:
+                button.blockSignals(True)
+                button.setChecked(should_check)
+                button.blockSignals(False)
+
+        self.tool_changed.emit(self.active_tool)
+
+    def toggle_tool(self, tool_type: ToolType) -> None:
+        """Toggle a specific tool button on or off."""
+        button: QPushButton = self._tool_buttons[tool_type]
+        button.toggle()
+
+    def set_history_state(self, can_undo: bool, can_redo: bool) -> None:
+        """Enable or disable (and visually dim) the Undo and Redo buttons.
+
+        Args:
+            can_undo: True when the undo stack is non-empty.
+            can_redo: True when the redo stack is non-empty.
+        """
+        self._undo_button.setEnabled(can_undo)
+        self._redo_button.setEnabled(can_redo)
 
     def _position_toolbar_on_screen(self) -> None:
         """Position the toolbar along the right edge of the primary display screen."""
         primary_screen: QScreen | None = QApplication.primaryScreen()
         if primary_screen is not None:
             screen_geometry: QRect = primary_screen.geometry()
-            target_horizontal_coordinate: int = screen_geometry.width() - 70
-            target_vertical_coordinate: int = (screen_geometry.height() // 2) - 170
+            target_horizontal_coordinate: int = screen_geometry.right() - 70
+            target_vertical_coordinate: int = (
+                screen_geometry.top() + (screen_geometry.height() // 2) - 180
+            )
             self.move(target_horizontal_coordinate, target_vertical_coordinate)
 
     def mousePressEvent(self, mouse_event: QMouseEvent) -> None:
@@ -66,7 +319,7 @@ class FloatingToolbarWindow(QWidget):
             mouse_event: The Qt mouse event.
         """
         if (
-            mouse_event.buttons() == Qt.MouseButton.LeftButton
+            mouse_event.buttons() & Qt.MouseButton.LeftButton
             and not self._mouse_drag_start_position.isNull()
         ):
             global_mouse_position: QPoint = mouse_event.globalPosition().toPoint()
@@ -74,4 +327,14 @@ class FloatingToolbarWindow(QWidget):
                 global_mouse_position - self._mouse_drag_start_position
             )
             self.move(new_window_position)
+            mouse_event.accept()
+
+    def mouseReleaseEvent(self, mouse_event: QMouseEvent) -> None:
+        """Finalize window dragging when the left mouse button is released.
+
+        Args:
+            mouse_event: The Qt mouse event.
+        """
+        if mouse_event.button() == Qt.MouseButton.LeftButton:
+            self._mouse_drag_start_position = QPoint()
             mouse_event.accept()

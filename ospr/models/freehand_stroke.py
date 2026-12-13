@@ -2,18 +2,82 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, QPointF, QRect
+from PySide6.QtGui import QPainterPath
 
 from ospr.models.stroke import Stroke
 
 
 @dataclass(frozen=True, slots=True)
 class FreehandStroke(Stroke):
-    """An immutable freehand polyline stroke consisting of ordered sequential points."""
+    """An immutable freehand polyline stroke backed by a smooth QPainterPath."""
 
     points: tuple[QPoint, ...] = field(default_factory=tuple)
+    painter_path: QPainterPath = field(default_factory=QPainterPath, compare=False)
+
+    def __post_init__(self) -> None:
+        """Build a smooth QPainterPath from points if one was not provided."""
+        if self.painter_path.isEmpty() and self.points:
+            object.__setattr__(
+                self,
+                "painter_path",
+                self.build_smooth_path(self.points),
+            )
+
+    @staticmethod
+    def build_smooth_path(points: Sequence[QPoint]) -> QPainterPath:
+        """Construct a smooth quadratic-Bezier QPainterPath from sequential points.
+
+        Args:
+            points: Ordered sequence of canvas points.
+
+        Returns:
+            A QPainterPath smoothly interpolating through the supplied points.
+        """
+        path: QPainterPath = QPainterPath()
+        count: int = len(points)
+        if count == 0:
+            return path
+
+        first_point: QPointF = QPointF(points[0])
+        path.moveTo(first_point)
+
+        if count == 1:
+            path.lineTo(first_point)
+            return path
+
+        if count == 2:
+            path.lineTo(QPointF(points[1]))
+            return path
+
+        for index in range(1, count):
+            previous_point: QPointF = QPointF(points[index - 1])
+            current_point: QPointF = QPointF(points[index])
+            midpoint: QPointF = (previous_point + current_point) * 0.5
+            path.quadTo(previous_point, midpoint)
+
+        path.lineTo(QPointF(points[-1]))
+        return path
+
+    def bounding_rect(self, padding: int = 8) -> QRect:
+        """Return the padded integer bounding rectangle for dirty-rect repainting.
+
+        Args:
+            padding: Margin in pixels to account for pen width and antialiasing.
+
+        Returns:
+            A QRect enclosing the rendered stroke.
+        """
+        if self.painter_path.isEmpty():
+            return QRect()
+        return (
+            self.painter_path.controlPointRect()
+            .toAlignedRect()
+            .adjusted(-padding, -padding, padding, padding)
+        )
 
     def hit_test(self, cursor_position: QPoint, search_radius: float) -> bool:
         """Determine whether the specified cursor position lies within the search radius of any line segment.

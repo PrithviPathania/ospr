@@ -1,11 +1,21 @@
-"""Base tool abstraction for interactive drawing tools in OSPR."""
+"""Base tool abstraction and tool enumeration for interactive drawing tools in OSPR."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from enum import Enum
 
 from PySide6.QtCore import QPoint
 from PySide6.QtGui import QPainter
+
+
+class ToolType(Enum):
+    """Enumerates selectable interactive tools on the floating toolbar."""
+
+    DRAW = "draw"
+    RULER = "ruler"
+    CROSSHAIR = "crosshair"
+    ERASER = "eraser"
 
 
 class DrawingTool(ABC):

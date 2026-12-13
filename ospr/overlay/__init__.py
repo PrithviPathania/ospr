@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from ospr.overlay.screen_drawing_overlay_window import ScreenDrawingOverlayWindow
+from ospr.overlay.screen_drawing_overlay_window import (
+    OverlayMode,
+    ScreenDrawingOverlayWindow,
+)
 
 __all__: list[str] = [
+    "OverlayMode",
     "ScreenDrawingOverlayWindow",
 ]
