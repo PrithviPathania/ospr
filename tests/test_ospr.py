@@ -5,11 +5,13 @@ from __future__ import annotations
 import dataclasses
 import threading
 import unittest
+from importlib.resources import as_file, files
 from typing import Any
 
 from pynput import keyboard
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
+from PySide6.QtGui import QIcon, QImage, QKeyEvent, QMouseEvent, QPainter
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication
 
 from ospr.app import OsprApplication
@@ -528,6 +530,120 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
             self.assertEqual(len(app.history.strokes), 1)
         finally:
             hotkey_listener.stop()
+
+
+class TestFloatingToolbarSvgIcons(OsprTestCase):
+    """Tests for SVG toolbar icons, transparency, sizing, accessibility, and dragging."""
+
+    def test_all_eight_svg_assets_resolve_and_render_transparently(self) -> None:
+        expected_svgs: tuple[str, ...] = (
+            "dotsDragHandle.svg",
+            "draw.svg",
+            "ruler.svg",
+            "crosshair.svg",
+            "eraser.svg",
+            "undo.svg",
+            "redo.svg",
+            "clear.svg",
+        )
+        assets_dir = files("ospr").joinpath("assets")
+        for filename in expected_svgs:
+            resource = assets_dir.joinpath(filename)
+            self.assertTrue(resource.is_file(), f"Missing asset: {filename}")
+            with as_file(resource) as svg_path:
+                renderer = QSvgRenderer(str(svg_path))
+                self.assertTrue(renderer.isValid(), f"Invalid SVG: {filename}")
+                self.assertEqual(renderer.defaultSize(), QSize(32, 32))
+
+                icon = QIcon(str(svg_path))
+                self.assertFalse(icon.isNull(), f"Null QIcon: {filename}")
+
+                rendered: QImage = icon.pixmap(QSize(28, 28)).toImage()
+                self.assertEqual(rendered.pixelColor(0, 0).alpha(), 0)
+                self.assertEqual(rendered.pixelColor(27, 27).alpha(), 0)
+                non_transparent = sum(
+                    1
+                    for y in range(28)
+                    for x in range(28)
+                    if rendered.pixelColor(x, y).alpha() > 0
+                )
+                self.assertGreater(non_transparent, 0, f"Blank SVG render: {filename}")
+
+    def test_toolbar_buttons_and_drag_handle_preserve_layout_labels_and_dragging(
+        self,
+    ) -> None:
+        toolbar = FloatingToolbarWindow()
+        self.assertTrue(
+            toolbar.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        )
+
+        # Drag handle uses transparent SVG pixmap inside preserved 46x18 bounds
+        handle = toolbar.drag_handle
+        self.assertEqual(handle.size(), QSize(46, 18))
+        self.assertEqual(handle.text(), "")
+        self.assertEqual(handle.accessibleName(), "Drag Handle")
+        self.assertEqual(handle.toolTip(), "Drag to move toolbar")
+        self.assertTrue(
+            handle.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        )
+        handle_pixmap = handle.pixmap()
+        self.assertFalse(handle_pixmap.isNull())
+        handle_image = handle_pixmap.toImage()
+        self.assertEqual(handle_image.pixelColor(0, 0).alpha(), 0)
+
+        # All 7 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
+        expected_buttons = (
+            (toolbar.draw_button, "Draw", "F1"),
+            (toolbar.ruler_button, "Ruler", "F2"),
+            (toolbar.crosshair_button, "Crosshair", "F4"),
+            (toolbar.eraser_button, "Eraser", "Eraser"),
+            (toolbar.undo_button, "Undo", "Undo"),
+            (toolbar.redo_button, "Redo", "Redo"),
+            (toolbar.clear_all_button, "Clear All", "F3"),
+        )
+        for button, accessible_name, tooltip_fragment in expected_buttons:
+            self.assertEqual(button.text(), "")
+            self.assertEqual(button.size(), QSize(46, 46))
+            self.assertEqual(button.iconSize(), QSize(28, 28))
+            self.assertFalse(button.icon().isNull())
+            self.assertEqual(button.accessibleName(), accessible_name)
+            self.assertIn(tooltip_fragment, button.toolTip())
+
+        # Preserves toolbar dragging behavior
+        initial_pos = toolbar.pos()
+        press_global = QPointF(initial_pos.x() + 20, initial_pos.y() + 10)
+        move_global = QPointF(initial_pos.x() + 70, initial_pos.y() + 45)
+        toolbar.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(20, 10),
+                press_global,
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        toolbar.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(70, 45),
+                move_global,
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        toolbar.mouseReleaseEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(70, 45),
+                move_global,
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.assertEqual(toolbar.pos(), initial_pos + QPoint(50, 35))
 
 
 if __name__ == "__main__":

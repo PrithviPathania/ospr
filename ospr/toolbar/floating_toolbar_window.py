@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
-from PySide6.QtGui import QMouseEvent, QScreen
+from importlib.resources import as_file, files
+
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QIcon, QMouseEvent, QPainter, QPixmap, QScreen
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -43,14 +46,57 @@ QPushButton:disabled {
 _DRAG_HANDLE_STYLESHEET: str = """
 QLabel {
     background-color: rgba(30, 30, 35, 210);
-    color: rgba(209, 213, 219, 150);
     border: 1px solid rgba(255, 255, 255, 25);
     border-radius: 6px;
-    font-size: 12px;
-    font-weight: bold;
-    padding: 2px 0px;
+    padding: 0px;
 }
 """
+
+_TOOLBAR_ICON_SIZE: QSize = QSize(28, 28)
+_DRAG_HANDLE_ICON_SIZE: QSize = QSize(16, 16)
+
+
+def _load_svg_icon(icon_filename: str) -> QIcon:
+    """Load an SVG asset from ``ospr/assets`` as a ``QIcon``."""
+    resource = files("ospr").joinpath("assets", icon_filename)
+    if not resource.is_file():
+        raise FileNotFoundError(f"Missing toolbar SVG asset: {icon_filename}")
+    with as_file(resource) as svg_path:
+        icon: QIcon = QIcon(str(svg_path))
+    if icon.isNull():
+        raise ValueError(f"Failed to load toolbar SVG icon: {icon_filename}")
+    return icon
+
+
+def _load_svg_pixmap(
+    icon_filename: str,
+    logical_size: QSize,
+    device_pixel_ratio: float,
+) -> QPixmap:
+    """Render an SVG asset from ``ospr/assets`` onto a transparent HiDPI ``QPixmap``."""
+    resource = files("ospr").joinpath("assets", icon_filename)
+    if not resource.is_file():
+        raise FileNotFoundError(f"Missing toolbar SVG asset: {icon_filename}")
+
+    scale: float = max(1.0, device_pixel_ratio)
+    pixel_width: int = max(1, round(logical_size.width() * scale))
+    pixel_height: int = max(1, round(logical_size.height() * scale))
+
+    pixmap: QPixmap = QPixmap(pixel_width, pixel_height)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    with as_file(resource) as svg_path:
+        renderer: QSvgRenderer = QSvgRenderer(str(svg_path))
+        if not renderer.isValid():
+            raise ValueError(f"Invalid toolbar SVG asset: {icon_filename}")
+        painter: QPainter = QPainter(pixmap)
+        try:
+            renderer.render(painter)
+        finally:
+            painter.end()
+
+    pixmap.setDevicePixelRatio(scale)
+    return pixmap
 
 
 class FloatingToolbarWindow(QWidget):
@@ -87,6 +133,11 @@ class FloatingToolbarWindow(QWidget):
 
         self._initialize_user_interface()
         self._position_toolbar_on_screen()
+
+    @property
+    def drag_handle(self) -> QLabel:
+        """Return the toolbar drag handle label."""
+        return self._drag_handle
 
     @property
     def draw_button(self) -> QPushButton:
@@ -133,12 +184,16 @@ class FloatingToolbarWindow(QWidget):
 
     def _create_toolbar_button(
         self,
-        label_text: str,
+        icon_filename: str,
+        accessible_name: str,
         tooltip_text: str,
         checkable: bool,
     ) -> QPushButton:
-        """Create a uniformly styled toolbar button."""
-        button: QPushButton = QPushButton(label_text, self)
+        """Create a uniformly styled toolbar button with an SVG icon."""
+        button: QPushButton = QPushButton("", self)
+        button.setIcon(_load_svg_icon(icon_filename))
+        button.setIconSize(_TOOLBAR_ICON_SIZE)
+        button.setAccessibleName(accessible_name)
         button.setCheckable(checkable)
         button.setFixedSize(46, 46)
         button.setToolTip(tooltip_text)
@@ -152,32 +207,46 @@ class FloatingToolbarWindow(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
 
-        drag_handle: QLabel = QLabel("⋮⋮", self)
-        drag_handle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        drag_handle.setFixedSize(46, 18)
-        drag_handle.setToolTip("Drag to move toolbar")
-        drag_handle.setStyleSheet(_DRAG_HANDLE_STYLESHEET)
-        drag_handle.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        layout.addWidget(drag_handle)
+        self._drag_handle: QLabel = QLabel(self)
+        self._drag_handle.setPixmap(
+            _load_svg_pixmap(
+                "dotsDragHandle.svg",
+                _DRAG_HANDLE_ICON_SIZE,
+                self.devicePixelRatioF(),
+            )
+        )
+        self._drag_handle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._drag_handle.setFixedSize(46, 18)
+        self._drag_handle.setAccessibleName("Drag Handle")
+        self._drag_handle.setToolTip("Drag to move toolbar")
+        self._drag_handle.setStyleSheet(_DRAG_HANDLE_STYLESHEET)
+        self._drag_handle.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        layout.addWidget(self._drag_handle)
 
         # Tool toggle buttons
         self._draw_button: QPushButton = self._create_toolbar_button(
-            "✎",
+            "draw.svg",
+            "Draw",
             "Draw (F1) — Hold Shift for 45° straight lines",
             checkable=True,
         )
         self._ruler_button: QPushButton = self._create_toolbar_button(
-            "📏",
+            "ruler.svg",
+            "Ruler",
             "Ruler (F2) — Hold Shift for vertical (physical px)",
             checkable=True,
         )
         self._crosshair_button: QPushButton = self._create_toolbar_button(
-            "✛",
+            "crosshair.svg",
+            "Crosshair",
             "Full-Screen Crosshair (F4)",
             checkable=True,
         )
         self._eraser_button: QPushButton = self._create_toolbar_button(
-            "⌫",
+            "eraser.svg",
+            "Eraser",
             "Eraser (Click or drag over strokes)",
             checkable=True,
         )
@@ -197,17 +266,20 @@ class FloatingToolbarWindow(QWidget):
 
         # History & canvas action buttons (Undo/Redo strictly button-only; no hotkeys)
         self._undo_button: QPushButton = self._create_toolbar_button(
-            "↶",
+            "undo.svg",
+            "Undo",
             "Undo",
             checkable=False,
         )
         self._redo_button: QPushButton = self._create_toolbar_button(
-            "↷",
+            "redo.svg",
+            "Redo",
             "Redo",
             checkable=False,
         )
         self._clear_all_button: QPushButton = self._create_toolbar_button(
-            "🗑",
+            "clear.svg",
+            "Clear All",
             "Clear All Strokes (F3)",
             checkable=False,
         )
