@@ -132,6 +132,8 @@ class ScreenDrawingOverlayWindow(QWidget):
 
     mode_changed: Signal = Signal(object)
     history_state_changed: Signal = Signal(bool, bool)
+    interaction_activated: Signal = Signal()
+    display_geometry_changed: Signal = Signal()
 
     def __init__(
         self,
@@ -293,11 +295,13 @@ class ScreenDrawingOverlayWindow(QWidget):
             screen.geometryChanged.connect(self._on_screen_geometry_changed)
         self._configure_virtual_desktop_geometry()
         self.update()
+        self.display_geometry_changed.emit()
 
     def _on_screen_geometry_changed(self, _geometry: QRect) -> None:
         """Recompute virtual desktop geometry when an existing display changes resolution."""
         self._configure_virtual_desktop_geometry()
         self.update()
+        self.display_geometry_changed.emit()
 
     def _update_ruler_display_context(self, reference_point: QPoint) -> None:
         """Resolve per-monitor screen bounds and HiDPI devicePixelRatio for RulerTool."""
@@ -656,11 +660,24 @@ class ScreenDrawingOverlayWindow(QWidget):
                 self.update(dirty_rect)
         super().leaveEvent(event)
 
+    def changeEvent(self, event: QEvent) -> None:
+        """Notify listeners when the overlay becomes active so the toolbar stays above it."""
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.Type.ActivationChange
+            and self.isActiveWindow()
+        ):
+            self.interaction_activated.emit()
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         """Handle mouse press events by delegating to the active tool."""
+        if self._mode is not OverlayMode.INTERACTIVE:
+            return
+
+        self.interaction_activated.emit()
+
         if (
-            self._mode is not OverlayMode.INTERACTIVE
-            or self._active_tool is None
+            self._active_tool is None
             or event.button() != Qt.MouseButton.LeftButton
         ):
             return

@@ -84,12 +84,13 @@ When OSPR launches, a frameless, always-on-top **Floating Toolbar** appears alon
 
 - **Move the toolbar**: Click and drag anywhere on the toolbar background or top drag handle.
 - **Standby vs. Interactive mode**:
-  - When **no tool button is checked**, the overlay is in **Standby** mode and completely click-through so you can interact normally with other windows while annotations remain visible.
-  - Clicking any tool button (or pressing `F1`, `F2`, or `F4`) activates that tool and switches the overlay into **Interactive** mode. Tool buttons are mutually exclusive; clicking the active tool button again returns the overlay to Standby.
+  - When **Pointer / Standby** is active (checked with a neutral slate highlight and no drawing tool selected), the overlay is in **Standby** mode and completely click-through so you can interact normally with other windows while annotations remain visible.
+  - Clicking any tool button (or pressing `F1`, `F2`, or `F4`) activates that tool and switches the overlay into **Interactive** mode. To return to Standby from the toolbar, either click the **Pointer / Standby** button or click the currently active tool button again.
 
 | Button | Tool / Action | Description |
 | :---: | :--- | :--- |
 | <img src="ospr/assets/dotsDragHandle.svg" alt="Drag Handle" width="20" height="20" /> | Drag Handle | Drag to reposition the floating toolbar anywhere on screen. |
+| <img src="ospr/assets/pointer.svg" alt="Pointer / Standby" width="20" height="20" /> | **Pointer / Standby** | Deselects any active tool and returns the overlay to click-through Standby mode. Highlighted in neutral slate whenever Standby is active. |
 | <img src="ospr/assets/draw.svg" alt="Draw" width="20" height="20" /> | **Draw** (`F1`) | Click-drag for smooth freehand drawing; hold `Shift` for 45°-snapped straight lines. |
 | <img src="ospr/assets/ruler.svg" alt="Ruler" width="20" height="20" /> | **Ruler** (`F2`) | Click-drag a horizontal ruler; hold `Shift` for vertical. Live HUD reports `Length`, `Left`/`Right` (or `Top`/`Bottom`) distances in physical pixels. |
 | <img src="ospr/assets/crosshair.svg" alt="Crosshair" width="20" height="20" /> | **Crosshair** (`F4`) | Displays a passive dotted full-screen crosshair following the cursor; click to stamp a persistent crosshair. |
