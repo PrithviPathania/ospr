@@ -6,7 +6,7 @@ This directory contains Architecture Decision Records proposing upcoming feature
 | :--- | :--- | :---: |
 | [ADR 1](0001-canvas-presets-and-slots.md) | Canvas presets, 10 quick-load slots, and file export/import | Proposed |
 | [ADR 2](0002-crosshair-ctrl-scroll-zoom.md) | Crosshair Ctrl+scroll zoom magnifier | Proposed |
-| [ADR 3](0003-toolbar-tool-deselection.md) | Toolbar tool deselection and standby return | Proposed |
+| [ADR 3](0003-toolbar-tool-deselection.md) | Toolbar tool deselection and standby return | Implemented |
 | [ADR 4](0004-partial-stroke-section-eraser.md) | Partial-stroke (section) radius eraser | Proposed |
 | [ADR 5](0005-settings-dialog-and-persistence.md) | Settings dialog and persistent configuration foundation | Proposed |
 | [ADR 6](0006-about-license-deployment-and-pipa.md) | About section with license, deployment requirements, and PIPA notice | Proposed |

@@ -7,6 +7,7 @@ import threading
 import unittest
 from importlib.resources import as_file, files
 from typing import Any
+from unittest.mock import patch
 
 from pynput import keyboard
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
@@ -27,7 +28,6 @@ from ospr.models import (
     FreehandStroke,
     FullscreenCrosshairStroke,
     StraightLineStroke,
-    Stroke,
 )
 from ospr.overlay import OverlayMode, ScreenDrawingOverlayWindow
 from ospr.toolbar import FloatingToolbarWindow
@@ -535,9 +535,10 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
 class TestFloatingToolbarSvgIcons(OsprTestCase):
     """Tests for SVG toolbar icons, transparency, sizing, accessibility, and dragging."""
 
-    def test_all_eight_svg_assets_resolve_and_render_transparently(self) -> None:
+    def test_all_nine_svg_assets_resolve_and_render_transparently(self) -> None:
         expected_svgs: tuple[str, ...] = (
             "dotsDragHandle.svg",
+            "pointer.svg",
             "draw.svg",
             "ruler.svg",
             "crosshair.svg",
@@ -591,8 +592,9 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
         handle_image = handle_pixmap.toImage()
         self.assertEqual(handle_image.pixelColor(0, 0).alpha(), 0)
 
-        # All 7 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
+        # All 8 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
         expected_buttons = (
+            (toolbar.standby_button, "Pointer / Standby", "Standby"),
             (toolbar.draw_button, "Draw", "F1"),
             (toolbar.ruler_button, "Ruler", "F2"),
             (toolbar.crosshair_button, "Crosshair", "F4"),
@@ -608,6 +610,14 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
             self.assertFalse(button.icon().isNull())
             self.assertEqual(button.accessibleName(), accessible_name)
             self.assertIn(tooltip_fragment, button.toolTip())
+
+        # Verify standby_button sits directly below drag_handle and above draw_button
+        layout = toolbar.layout()
+        self.assertIsNotNone(layout)
+        assert layout is not None
+        self.assertIs(layout.itemAt(0).widget(), toolbar.drag_handle)
+        self.assertIs(layout.itemAt(1).widget(), toolbar.standby_button)
+        self.assertIs(layout.itemAt(2).widget(), toolbar.draw_button)
 
         # Preserves toolbar dragging behavior
         initial_pos = toolbar.pos()
@@ -644,6 +654,320 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
             )
         )
         self.assertEqual(toolbar.pos(), initial_pos + QPoint(50, 35))
+
+
+class TestToolbarDeselectionAndZOrder(OsprTestCase):
+    """Regression tests for ADR 3: toolbar deselection, Standby button, and z-order."""
+
+    def _create_app(
+        self,
+    ) -> tuple[OsprApplication, list[_FakeDaemonListener]]:
+        fake_listeners: list[_FakeDaemonListener] = []
+        hotkey_listener = GlobalHotkeyListener(
+            listener_factory=lambda **kw: (
+                fake_listeners.append(_FakeDaemonListener(**kw)) or fake_listeners[-1]
+            )
+        )
+        app = OsprApplication(hotkey_listener=hotkey_listener)
+        return app, fake_listeners
+
+    def test_clicking_each_tool_button_toggles_interactive_and_back_to_standby(
+        self,
+    ) -> None:
+        app, _ = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+
+        # Initial Standby state
+        self.assertIsNone(toolbar.active_tool)
+        self.assertTrue(toolbar.standby_button.isChecked())
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+        self.assertTrue(
+            overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        )
+
+        tool_button_pairs = (
+            (ToolType.DRAW, toolbar.draw_button),
+            (ToolType.RULER, toolbar.ruler_button),
+            (ToolType.CROSSHAIR, toolbar.crosshair_button),
+            (ToolType.ERASER, toolbar.eraser_button),
+        )
+        for tool_type, button in tool_button_pairs:
+            # First click activates tool, enters INTERACTIVE, unchecks standby_button
+            button.click()
+            self.assertEqual(toolbar.active_tool, tool_type)
+            self.assertEqual(overlay.active_tool, tool_type)
+            self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
+            self.assertTrue(button.isChecked())
+            self.assertFalse(toolbar.standby_button.isChecked())
+            self.assertFalse(
+                overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            )
+            self.assertIn("click again to deselect", button.toolTip().lower())
+
+            # Second click deselects tool, re-checks standby_button, restores STANDBY
+            button.click()
+            self.assertIsNone(toolbar.active_tool)
+            self.assertIsNone(overlay.active_tool)
+            self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+            self.assertFalse(button.isChecked())
+            self.assertTrue(toolbar.standby_button.isChecked())
+            self.assertTrue(
+                overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            )
+
+    def test_standby_button_deselects_every_tool_cancels_gestures_and_commits_eraser_batch(
+        self,
+    ) -> None:
+        app, _ = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+
+        # 1. Mid-drag Draw cancelled cleanly without committing a partial stroke
+        toolbar.draw_button.click()
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(100, 100),
+                QPointF(100, 100),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(180, 140),
+                QPointF(180, 140),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        toolbar.standby_button.click()
+        self.assertIsNone(toolbar.active_tool)
+        self.assertTrue(toolbar.standby_button.isChecked())
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+        self.assertTrue(
+            overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        )
+        self.assertEqual(len(app.history.strokes), 0)
+
+        # 2. Mid-drag Ruler cancelled cleanly without committing
+        toolbar.ruler_button.click()
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(60, 120),
+                QPointF(60, 120),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(260, 120),
+                QPointF(260, 120),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.assertTrue(overlay.ruler_tool.is_dragging)
+        toolbar.standby_button.click()
+        self.assertFalse(overlay.ruler_tool.is_dragging)
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+        self.assertEqual(len(app.history.strokes), 0)
+
+        # 3. Crosshair passive preview cleared on Standby return
+        toolbar.crosshair_button.click()
+        overlay.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(220, 180),
+                QPointF(220, 180),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.assertEqual(overlay.crosshair_tool.cursor_position, QPoint(220, 180))
+        toolbar.standby_button.click()
+        self.assertIsNone(overlay.crosshair_tool.cursor_position)
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+
+        # 4. Mid-drag Eraser commits already-erased batch for undo and clears preview
+        target_stroke = StraightLineStroke(QPoint(100, 200), QPoint(200, 200))
+        app.history.add_stroke(target_stroke)
+        toolbar.eraser_button.click()
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(150, 200),
+                QPointF(150, 200),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.assertTrue(overlay.eraser_tool.is_erasing)
+        self.assertEqual(app.history.strokes, ())
+
+        toolbar.standby_button.click()
+        self.assertFalse(overlay.eraser_tool.is_erasing)
+        self.assertIsNone(overlay.eraser_tool.cursor_position)
+        self.assertFalse(toolbar.eraser_button.isChecked())
+        self.assertTrue(toolbar.standby_button.isChecked())
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+        self.assertTrue(toolbar.undo_button.isEnabled())
+
+        # Undo restores the stroke erased before returning to Standby
+        toolbar.undo_button.click()
+        self.assertEqual(app.history.strokes, (target_stroke,))
+
+    def test_standby_button_click_in_standby_stays_checked_without_duplicate_signals(
+        self,
+    ) -> None:
+        toolbar = FloatingToolbarWindow()
+        emitted: list[ToolType | None] = []
+        toolbar.tool_changed.connect(emitted.append)
+
+        # Clicking standby_button while already in Standby keeps it checked, no signal
+        self.assertTrue(toolbar.standby_button.isChecked())
+        toolbar.standby_button.click()
+        self.assertTrue(toolbar.standby_button.isChecked())
+        self.assertIsNone(toolbar.active_tool)
+        self.assertEqual(emitted, [])
+
+        # Repeated programmatic select_tool(None) emits no duplicate signal
+        toolbar.select_tool(None)
+        self.assertTrue(toolbar.standby_button.isChecked())
+        self.assertEqual(emitted, [])
+
+        # Activating Draw emits once; re-selecting Draw emits no duplicate signal
+        toolbar.select_tool(ToolType.DRAW)
+        toolbar.select_tool(ToolType.DRAW)
+        self.assertFalse(toolbar.standby_button.isChecked())
+        self.assertEqual(emitted, [ToolType.DRAW])
+
+        # Returning to Standby emits None once; clicking standby again emits nothing
+        toolbar.standby_button.click()
+        toolbar.standby_button.click()
+        self.assertTrue(toolbar.standby_button.isChecked())
+        self.assertEqual(emitted, [ToolType.DRAW, None])
+
+    def test_stylesheet_defines_checked_hover_and_distinct_standby_checked_style(
+        self,
+    ) -> None:
+        toolbar = FloatingToolbarWindow()
+        stylesheet = toolbar.draw_button.styleSheet()
+        self.assertIn("QPushButton:checked:hover", stylesheet)
+        self.assertIn("QPushButton#standbyButton:checked", stylesheet)
+        self.assertEqual(toolbar.standby_button.objectName(), "standbyButton")
+
+    def test_overlay_activation_clicks_and_screens_raise_toolbar_without_stealing_focus(
+        self,
+    ) -> None:
+        app, fake_listeners = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        self.addCleanup(toolbar.close)
+        self.addCleanup(overlay.close)
+
+        # Declarative QWindow transientParent without QWidget parenting or click-through leak
+        self.assertIsNone(toolbar.parentWidget())
+        self.assertIsNotNone(overlay.windowHandle())
+        self.assertIsNotNone(toolbar.windowHandle())
+        self.assertIs(toolbar.windowHandle().transientParent(), overlay.windowHandle())
+        self.assertFalse(
+            toolbar.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        )
+
+        overlay.show()
+        toolbar.show()
+        self.qt_app.processEvents()
+
+        with (
+            patch.object(toolbar, "raise_", wraps=toolbar.raise_) as raise_mock,
+            patch.object(toolbar, "activateWindow") as activate_mock,
+        ):
+            # Entering INTERACTIVE mode raises toolbar
+            toolbar.draw_button.click()
+            self.assertGreaterEqual(raise_mock.call_count, 1)
+            activate_mock.assert_not_called()
+
+            # Clicking interactive canvas invokes raise_() without activating toolbar
+            raise_mock.reset_mock()
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(120, 120),
+                    QPointF(120, 120),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertEqual(raise_mock.call_count, 1)
+            activate_mock.assert_not_called()
+
+            # Right-clicking interactive canvas also invokes raise_()
+            raise_mock.reset_mock()
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(140, 140),
+                    QPointF(140, 140),
+                    Qt.MouseButton.RightButton,
+                    Qt.MouseButton.RightButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertEqual(raise_mock.call_count, 1)
+            activate_mock.assert_not_called()
+
+            # Overlay ActivationChange when active invokes raise_() without activating toolbar
+            raise_mock.reset_mock()
+            with patch.object(overlay, "isActiveWindow", return_value=True):
+                overlay.changeEvent(QEvent(QEvent.Type.ActivationChange))
+            self.assertEqual(raise_mock.call_count, 1)
+            activate_mock.assert_not_called()
+
+            # Screen topology change re-raises toolbar
+            raise_mock.reset_mock()
+            primary_screen = QApplication.primaryScreen()
+            if primary_screen is not None:
+                overlay._on_screens_changed(primary_screen)
+                self.assertEqual(raise_mock.call_count, 1)
+                activate_mock.assert_not_called()
+
+        # Verify F1/F2/F4 global hotkeys stay synchronized with standby_button
+        app.global_hotkey_listener.start()
+        try:
+            thread = fake_listeners[0]
+            toolbar.standby_button.click()
+            self.assertTrue(toolbar.standby_button.isChecked())
+
+            for hotkey, expected_tool in (
+                (keyboard.Key.f1, ToolType.DRAW),
+                (keyboard.Key.f2, ToolType.RULER),
+                (keyboard.Key.f4, ToolType.CROSSHAIR),
+            ):
+                thread.simulate_key_from_thread(hotkey)
+                self.qt_app.processEvents()
+                self.assertEqual(toolbar.active_tool, expected_tool)
+                self.assertFalse(toolbar.standby_button.isChecked())
+
+                thread.simulate_key_from_thread(hotkey)
+                self.qt_app.processEvents()
+                self.assertIsNone(toolbar.active_tool)
+                self.assertTrue(toolbar.standby_button.isChecked())
+                self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+        finally:
+            app.global_hotkey_listener.stop()
 
 
 if __name__ == "__main__":
