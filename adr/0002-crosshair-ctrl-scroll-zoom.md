@@ -44,7 +44,7 @@ We will implement a **cursor-offset optical magnifier loupe** integrated with `F
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

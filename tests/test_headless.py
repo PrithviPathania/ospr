@@ -7,6 +7,7 @@ Covers:
 - Undo/redo stack behavior
 - EraseStrokesCommand restoring erased strokes on undo
 - Clear All undo/redo behavior
+- Crosshair zoom magnifier steps, wheel accumulation, offset clamping, and patch geometry
 """
 
 from __future__ import annotations
@@ -30,9 +31,10 @@ from ospr.models import (
     StraightLineStroke,
 )
 from ospr.overlay.screen_drawing_overlay_window import ScreenDrawingOverlayWindow
+from ospr.tools.crosshair_magnifier import ZOOM_LEVELS, CrosshairMagnifier
 from ospr.tools.eraser_tool import EraserTool
+from ospr.tools.fullscreen_crosshair_tool import FullscreenCrosshairTool
 from ospr.tools.ruler_tool import RulerMeasurement, RulerTool
-
 
 # ---------------------------------------------------------------------------
 # 1. Angle-Snapping Math
@@ -541,3 +543,167 @@ class TestClearAllUndoable:
         assert history.clear_all() is None
         assert history.can_undo is False
         assert history.undo_count == 0
+
+
+# ---------------------------------------------------------------------------
+# 7. Crosshair Zoom Magnifier (Headless Math & State)
+# ---------------------------------------------------------------------------
+
+
+class TestCrosshairMagnifierHeadless:
+    """Headless tests for CrosshairMagnifier zoom steps, wheel deltas, and geometry."""
+
+    def test_discrete_zoom_steps_and_clamping_at_boundaries(self) -> None:
+        mag = CrosshairMagnifier()
+        assert mag.zoom_levels == (1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0)
+        assert mag.zoom_factor == 1.0
+        assert mag.is_active is False
+
+        # Scrolling down at 1.0x stays clamped at 1.0x and clears leftover delta
+        assert mag.apply_wheel_delta(-120) is False
+        assert mag.zoom_factor == 1.0
+        assert mag.pending_wheel_delta == 0
+
+        # Step up through every discrete magnification level
+        seen: list[float] = [mag.zoom_factor]
+        for _ in range(len(ZOOM_LEVELS) - 1):
+            assert mag.apply_wheel_delta(120) is True
+            seen.append(mag.zoom_factor)
+        assert tuple(seen) == ZOOM_LEVELS
+        assert mag.zoom_factor == 16.0
+        assert mag.is_active is True
+
+        # Scrolling up at 16.0x clamps cleanly and clears leftover delta so reverse is immediate
+        assert mag.apply_wheel_delta(360) is False
+        assert mag.zoom_factor == 16.0
+        assert mag.pending_wheel_delta == 0
+
+        # Immediate reverse down one step
+        assert mag.apply_wheel_delta(-120) is True
+        assert mag.zoom_factor == 12.0
+
+        # Step all the way back down to 1.0x
+        for _ in range(len(ZOOM_LEVELS) - 2):
+            assert mag.apply_wheel_delta(-120) is True
+        assert mag.zoom_factor == 1.0
+        assert mag.is_active is False
+
+    def test_high_resolution_trackpad_wheel_delta_accumulation(self) -> None:
+        mag = CrosshairMagnifier()
+        # 40 + 40 = 80 (< 120): no step yet
+        assert mag.apply_wheel_delta(40) is False
+        assert mag.apply_wheel_delta(40) is False
+        assert mag.zoom_factor == 1.0
+        assert mag.pending_wheel_delta == 80
+
+        # +40 reaches 120 -> steps to 2.0x with 0 remainder
+        assert mag.apply_wheel_delta(40) is True
+        assert mag.zoom_factor == 2.0
+        assert mag.pending_wheel_delta == 0
+
+        # Single burst of +250 steps twice (3.0x -> 4.0x) with +10 remainder
+        assert mag.apply_wheel_delta(250) is True
+        assert mag.zoom_factor == 4.0
+        assert mag.pending_wheel_delta == 10
+
+        # Zero delta is a safe no-op
+        assert mag.apply_wheel_delta(0) is False
+        assert mag.zoom_factor == 4.0
+
+    @pytest.mark.parametrize(
+        ("zoom_index", "expected_zoom", "expected_source_size", "expected_offset"),
+        [
+            (1, 2.0, 81, 53),
+            (2, 3.0, 55, 40),
+            (3, 4.0, 41, 33),
+            (4, 6.0, 27, 26),
+            (5, 8.0, 21, 24),
+            (6, 12.0, 15, 24),
+            (7, 16.0, 11, 24),
+        ],
+    )
+    def test_odd_source_patch_and_zero_overlap_clearance(
+        self,
+        zoom_index: int,
+        expected_zoom: float,
+        expected_source_size: int,
+        expected_offset: int,
+    ) -> None:
+        mag = CrosshairMagnifier(loupe_size=160)
+        mag.set_zoom_index(zoom_index)
+        assert mag.zoom_factor == expected_zoom
+        assert mag.source_patch_size() == expected_source_size
+        assert mag.source_patch_size() % 2 == 1
+        assert mag.clearance_offset() == expected_offset
+
+        screen = QRect(0, 0, 1920, 1080)
+        # Verify zero overlap between loupe frame and source patch in all 4 quadrants
+        for cursor in (
+            QPoint(500, 400),  # bottom-right
+            QPoint(1880, 400),  # flips left
+            QPoint(500, 1050),  # flips up
+            QPoint(1880, 1050),  # flips left & up
+        ):
+            patch = mag.compute_patch_geometry(cursor, screen)
+            layout = mag.compute_layout(cursor, screen)
+            assert not layout.frame_rect.intersects(patch.requested_local_rect)
+            assert screen.contains(layout.frame_rect)
+            assert layout.center_pixel_rect.width() == int(expected_zoom)
+            assert layout.center_pixel_rect.height() == int(expected_zoom)
+
+    def test_negative_multi_monitor_patch_clamping_and_quadrant_flip(self) -> None:
+        mag = CrosshairMagnifier(loupe_size=160)
+        mag.set_zoom_index(5)  # 8.0x -> source_size=21, half=10
+        left_monitor = QRect(-1920, 0, 1920, 1080)
+
+        # Cursor near top-left corner of negative-offset monitor
+        corner_cursor = QPoint(-1918, 2)
+        patch = mag.compute_patch_geometry(corner_cursor, left_monitor)
+        assert patch.requested_local_rect == QRect(-1928, -8, 21, 21)
+        assert patch.clamped_local_rect == QRect(-1920, 0, 13, 13)
+        assert patch.capture_screen_rect == QRect(0, 0, 13, 13)
+
+        layout = mag.compute_layout(corner_cursor, left_monitor)
+        assert left_monitor.contains(layout.frame_rect)
+        assert layout.frame_rect.left() > corner_cursor.x()
+        assert layout.frame_rect.top() > corner_cursor.y()
+        assert not layout.frame_rect.intersects(patch.requested_local_rect)
+
+        # Cursor near bottom-right corner of negative-offset monitor (right edge is x=0)
+        br_cursor = QPoint(-20, 1060)
+        br_layout = mag.compute_layout(br_cursor, left_monitor)
+        assert left_monitor.contains(br_layout.frame_rect)
+        assert br_layout.frame_rect.right() < br_cursor.x()
+        assert br_layout.frame_rect.bottom() < br_cursor.y()
+
+    def test_badge_formatting_physical_pixels_and_reset_semantics(self) -> None:
+        tool = FullscreenCrosshairTool()
+        tool.set_display_context(QRect(1920, 0, 1280, 720), device_pixel_ratio=1.5)
+        tool.handle_mouse_move(QPoint(2120, 100))
+        tool.magnifier.set_zoom_index(5)  # 8.0x
+
+        badge = tool.magnifier.format_badge_text(
+            QPoint(2120, 100),
+            tool.screen_bounds,
+            tool.device_pixel_ratio,
+        )
+        assert badge == "8×  (300, 150)"
+        assert not tool.loupe_rect().isEmpty()
+        assert not tool.loupe_dirty_rect().isEmpty()
+
+        # Null capture marks graceful fallback without requiring QApplication
+        patch = tool.magnifier.compute_patch_geometry(QPoint(2120, 100), tool.screen_bounds)
+        tool.magnifier.set_captured_pixmap(None, patch)
+        assert tool.magnifier.capture_failed is True
+
+        # clear_preview hides preview & discards capture state while preserving zoom_factor
+        tool.clear_preview()
+        assert tool.cursor_position is None
+        assert tool.zoom_factor == 8.0
+        assert tool.magnifier.capture_failed is False
+        assert tool.loupe_rect().isEmpty()
+
+        # reset_zoom returns to 1.0x
+        tool.reset_zoom()
+        assert tool.zoom_factor == 1.0
+        assert tool.magnifier.is_active is False

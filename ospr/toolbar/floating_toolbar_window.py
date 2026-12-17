@@ -241,7 +241,7 @@ class FloatingToolbarWindow(QWidget):
         self._crosshair_button: QPushButton = self._create_toolbar_button(
             "crosshair.svg",
             "Crosshair",
-            "Full-Screen Crosshair (F4)",
+            "Full-Screen Crosshair (F4) — Hold Ctrl + Scroll to zoom",
             checkable=True,
         )
         self._eraser_button: QPushButton = self._create_toolbar_button(

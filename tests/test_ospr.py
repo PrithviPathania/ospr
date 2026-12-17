@@ -10,7 +10,17 @@ from typing import Any
 
 from pynput import keyboard
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
-from PySide6.QtGui import QIcon, QImage, QKeyEvent, QMouseEvent, QPainter
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QImage,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPixmap,
+    QScreen,
+    QWheelEvent,
+)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication
 
@@ -27,7 +37,6 @@ from ospr.models import (
     FreehandStroke,
     FullscreenCrosshairStroke,
     StraightLineStroke,
-    Stroke,
 )
 from ospr.overlay import OverlayMode, ScreenDrawingOverlayWindow
 from ospr.toolbar import FloatingToolbarWindow
@@ -207,6 +216,306 @@ class TestFullscreenCrosshairTool(OsprTestCase):
         # Releasing after click does not create a duplicate stroke
         tool.handle_mouse_release(QPoint(320, 240))
         self.assertEqual(len(committed), 1)
+
+
+def _make_wheel_event(
+    position: QPointF,
+    delta_y: int,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.ControlModifier,
+) -> QWheelEvent:
+    """Construct a QWheelEvent for unit testing overlay Ctrl+Scroll behavior."""
+    return QWheelEvent(
+        position,
+        position,
+        QPoint(0, 0),
+        QPoint(0, delta_y),
+        Qt.MouseButton.NoButton,
+        modifiers,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+
+
+class TestCrosshairCtrlScrollZoom(OsprTestCase):
+    """Widget and integration tests for ADR 2 Crosshair Ctrl+Scroll zoom magnifier."""
+
+    @staticmethod
+    def _build_synthetic_backdrop(width: int = 800, height: int = 600) -> QImage:
+        """Generate a deterministic synthetic coordinate backdrop with a unique center marker."""
+        image = QImage(width, height, QImage.Format.Format_ARGB32)
+        image.fill(QColor(30, 41, 59))
+        # Paint a red vertical line at x=200 and a bright green pixel at (200, 150)
+        for y in range(height):
+            image.setPixelColor(200, y, QColor(239, 68, 68))
+        for x in range(width):
+            image.setPixelColor(x, 150, QColor(59, 130, 246))
+        image.setPixelColor(200, 150, QColor(34, 197, 94))
+        return image
+
+    def test_wheel_event_scoped_exclusively_to_interactive_crosshair_with_ctrl(self) -> None:
+        capture_calls: list[tuple[int, int, int, int]] = []
+
+        def fake_capture(
+            _screen: QScreen | None, x: int, y: int, w: int, h: int
+        ) -> QPixmap:
+            capture_calls.append((x, y, w, h))
+            pm = QPixmap(w, h)
+            pm.fill(QColor(50, 100, 150))
+            return pm
+
+        overlay = ScreenDrawingOverlayWindow(screen_capture=fake_capture)
+        overlay.resize(800, 600)
+
+        # 1. STANDBY mode -> ignored, zero capture
+        ev_standby = _make_wheel_event(QPointF(200, 150), 120)
+        ev_standby.ignore()
+        overlay.wheelEvent(ev_standby)
+        self.assertFalse(ev_standby.isAccepted())
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        self.assertEqual(capture_calls, [])
+
+        # 2. Other active tools (DRAW, RULER, ERASER) -> ignored, zero capture
+        for other_tool in (ToolType.DRAW, ToolType.RULER, ToolType.ERASER):
+            overlay.set_active_tool(other_tool)
+            ev_other = _make_wheel_event(QPointF(200, 150), 120)
+            ev_other.ignore()
+            overlay.wheelEvent(ev_other)
+            self.assertFalse(ev_other.isAccepted())
+            self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        self.assertEqual(capture_calls, [])
+
+        # 3. CROSSHAIR without Ctrl modifier -> ignored, zero capture
+        overlay.set_active_tool(ToolType.CROSSHAIR)
+        ev_no_ctrl = _make_wheel_event(
+            QPointF(200, 150),
+            120,
+            modifiers=Qt.KeyboardModifier.NoModifier,
+        )
+        ev_no_ctrl.ignore()
+        overlay.wheelEvent(ev_no_ctrl)
+        self.assertFalse(ev_no_ctrl.isAccepted())
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        self.assertEqual(capture_calls, [])
+
+        # 4. CROSSHAIR with Ctrl+Scroll up -> accepted, zooms to 2.0x and captures patch
+        ev_zoom_in = _make_wheel_event(QPointF(200, 150), 120)
+        ev_zoom_in.ignore()
+        overlay.wheelEvent(ev_zoom_in)
+        self.assertTrue(ev_zoom_in.isAccepted())
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 2.0)
+        self.assertEqual(len(capture_calls), 1)
+        self.assertEqual(capture_calls[0][2:], (81, 81))
+        self.assertIsNotNone(overlay.crosshair_tool.magnifier.captured_pixmap)
+
+        # 5. Ctrl+Scroll down back to 1.0x -> clears transient QPixmap immediately
+        ev_zoom_out = _make_wheel_event(QPointF(200, 150), -120)
+        overlay.wheelEvent(ev_zoom_out)
+        self.assertTrue(ev_zoom_out.isAccepted())
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        self.assertIsNone(overlay.crosshair_tool.magnifier.captured_pixmap)
+        self.assertEqual(len(capture_calls), 1)
+
+    def test_click_commits_exact_unscaled_point_and_preserves_zoom_factor(self) -> None:
+        backdrop = self._build_synthetic_backdrop()
+
+        def fake_capture(
+            _screen: QScreen | None, x: int, y: int, w: int, h: int
+        ) -> QPixmap:
+            return QPixmap.fromImage(backdrop.copy(x, y, w, h))
+
+        overlay = ScreenDrawingOverlayWindow(screen_capture=fake_capture)
+        overlay.resize(800, 600)
+        overlay.set_active_tool(ToolType.CROSSHAIR)
+
+        # Zoom to 8.0x (5 steps: 2, 3, 4, 6, 8)
+        overlay.wheelEvent(_make_wheel_event(QPointF(200, 150), 120 * 5))
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 8.0)
+
+        # Click at (200, 150) and (215, 165) consecutively while zoomed
+        for target in (QPoint(200, 150), QPoint(215, 165)):
+            press = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(target),
+                QPointF(target),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            overlay.mousePressEvent(press)
+
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 8.0)
+        self.assertEqual(len(overlay.history.strokes), 2)
+        self.assertIsInstance(overlay.history.strokes[0], FullscreenCrosshairStroke)
+        self.assertEqual(overlay.history.strokes[0].center_point, QPoint(200, 150))
+        self.assertEqual(overlay.history.strokes[1].center_point, QPoint(215, 165))
+
+    def test_leave_preserves_zoom_while_deactivation_and_standby_reset_and_discard(
+        self,
+    ) -> None:
+        def fake_capture(
+            _screen: QScreen | None, _x: int, _y: int, w: int, h: int
+        ) -> QPixmap:
+            pm = QPixmap(w, h)
+            pm.fill(QColor(80, 90, 100))
+            return pm
+
+        overlay = ScreenDrawingOverlayWindow(screen_capture=fake_capture)
+        overlay.resize(800, 600)
+        overlay.set_active_tool(ToolType.CROSSHAIR)
+        overlay.wheelEvent(_make_wheel_event(QPointF(200, 150), 120 * 3))  # 4.0x
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 4.0)
+        self.assertIsNotNone(overlay.crosshair_tool.magnifier.captured_pixmap)
+
+        # leaveEvent clears visible preview and discards transient QPixmap, preserving zoom
+        overlay.leaveEvent(QEvent(QEvent.Type.Leave))
+        self.assertIsNone(overlay.crosshair_tool.cursor_position)
+        self.assertIsNone(overlay.crosshair_tool.magnifier.captured_pixmap)
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 4.0)
+
+        # Moving back onto the overlay resumes capture at the preserved 4.0x zoom
+        overlay.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(250, 180),
+                QPointF(250, 180),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 4.0)
+        self.assertIsNotNone(overlay.crosshair_tool.magnifier.captured_pixmap)
+
+        # Switching to another tool resets zoom to 1.0x and discards transient QPixmap
+        overlay.set_active_tool(ToolType.DRAW)
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        self.assertIsNone(overlay.crosshair_tool.magnifier.captured_pixmap)
+
+        # Reactivating Crosshair starts cleanly at 1.0x, then switching to STANDBY resets zoom
+        overlay.set_active_tool(ToolType.CROSSHAIR)
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        overlay.wheelEvent(_make_wheel_event(QPointF(200, 150), 120 * 2))  # 3.0x
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 3.0)
+        overlay.set_mode(OverlayMode.STANDBY)
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        self.assertIsNone(overlay.crosshair_tool.magnifier.captured_pixmap)
+
+    def test_rate_limiting_throttles_rapid_moves_and_refreshes_immediately_on_zoom(
+        self,
+    ) -> None:
+        now: list[float] = [100.0]
+        capture_count: list[int] = [0]
+
+        def fake_capture(
+            _screen: QScreen | None, _x: int, _y: int, w: int, h: int
+        ) -> QPixmap:
+            capture_count[0] += 1
+            pm = QPixmap(w, h)
+            pm.fill(QColor(100, 120, 140))
+            return pm
+
+        overlay = ScreenDrawingOverlayWindow(
+            screen_capture=fake_capture,
+            monotonic_clock=lambda: now[0],
+            magnifier_capture_interval=0.016,
+        )
+        overlay.resize(800, 600)
+        overlay.set_active_tool(ToolType.CROSSHAIR)
+
+        # Initial zoom triggers immediate capture (#1)
+        overlay.wheelEvent(_make_wheel_event(QPointF(200, 150), 120))
+        self.assertEqual(capture_count[0], 1)
+
+        # Rapid mouse moves within 16ms are throttled (no extra captures yet)
+        for offset in (2, 4, 6, 8):
+            now[0] += 0.002
+            overlay.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    QPointF(200 + offset, 150),
+                    QPointF(200 + offset, 150),
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+        self.assertEqual(capture_count[0], 1)
+
+        # Zoom change refreshes immediately even inside the 16ms window (#2)
+        now[0] += 0.002
+        overlay.wheelEvent(_make_wheel_event(QPointF(208, 150), 120))
+        self.assertEqual(capture_count[0], 2)
+
+        # Once >= 16ms elapses, the next mouse move captures immediately (#3)
+        now[0] += 0.020
+        overlay.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(220, 160),
+                QPointF(220, 160),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.assertEqual(capture_count[0], 3)
+
+    def test_render_centers_magnified_target_pixel_leaves_guide_gap_and_handles_null_pixmap(
+        self,
+    ) -> None:
+        backdrop = self._build_synthetic_backdrop()
+
+        def fake_capture(
+            _screen: QScreen | None, x: int, y: int, w: int, h: int
+        ) -> QPixmap:
+            return QPixmap.fromImage(backdrop.copy(x, y, w, h))
+
+        overlay = ScreenDrawingOverlayWindow(screen_capture=fake_capture)
+        overlay.resize(800, 600)
+        overlay.set_active_tool(ToolType.CROSSHAIR)
+        overlay.wheelEvent(_make_wheel_event(QPointF(200, 150), 120 * 5))  # 8.0x
+
+        tool = overlay.crosshair_tool
+        layout = tool.magnifier.compute_layout(QPoint(200, 150), tool.screen_bounds)
+
+        canvas = QImage(800, 600, QImage.Format.Format_ARGB32)
+        canvas.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(canvas)
+        tool.render_active_preview(painter)
+        painter.end()
+
+        # Verify passive dotted line leaves a clear gap around the target pixel (200, 150)
+        self.assertEqual(canvas.pixelColor(200, 150).alpha(), 0)
+        self.assertEqual(canvas.pixelColor(205, 150).alpha(), 0)
+        self.assertEqual(canvas.pixelColor(200, 145).alpha(), 0)
+
+        # Verify the center magnified pixel inside the loupe shows the exact green target pixel
+        center_sample_x = layout.center_pixel_rect.x() + (
+            layout.center_pixel_rect.width() // 2
+        )
+        center_sample_y = layout.center_pixel_rect.y() + (
+            layout.center_pixel_rect.height() // 2
+        )
+        sampled = canvas.pixelColor(center_sample_x, center_sample_y)
+        self.assertEqual((sampled.red(), sampled.green(), sampled.blue()), (34, 197, 94))
+
+        # Verify null QPixmap triggers graceful fallback without crashing
+        overlay.set_screen_capture(lambda *_args: QPixmap())
+        overlay.wheelEvent(_make_wheel_event(QPointF(200, 150), 120))  # 12.0x
+        self.assertTrue(tool.magnifier.capture_failed)
+
+        fallback_canvas = QImage(800, 600, QImage.Format.Format_ARGB32)
+        fallback_canvas.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(fallback_canvas)
+        tool.render_active_preview(painter)
+        painter.end()
+        self.assertGreater(
+            fallback_canvas.pixelColor(
+                layout.frame_rect.center().x(),
+                layout.frame_rect.center().y(),
+            ).alpha(),
+            0,
+        )
 
 
 class TestEraserToolAndUndoRedoHistory(OsprTestCase):
