@@ -36,6 +36,21 @@ QPushButton:checked {
     color: #ffffff;
     border: 1px solid #60a5fa;
 }
+QPushButton:checked:hover {
+    background-color: #1d4ed8;
+    color: #ffffff;
+    border: 1px solid #93c5fd;
+}
+QPushButton#standbyButton:checked {
+    background-color: rgba(71, 85, 105, 235);
+    color: #f8fafc;
+    border: 1px solid #94a3b8;
+}
+QPushButton#standbyButton:checked:hover {
+    background-color: rgba(82, 98, 120, 240);
+    color: #ffffff;
+    border: 1px solid #cbd5e1;
+}
 QPushButton:disabled {
     background-color: rgba(20, 20, 25, 110);
     color: rgba(255, 255, 255, 45);
@@ -125,11 +140,6 @@ class FloatingToolbarWindow(QWidget):
 
         self._mouse_drag_start_position: QPoint = QPoint()
         self._tool_buttons: dict[ToolType, QPushButton] = {}
-        self._drawing_tool_types: tuple[ToolType, ...] = (
-            ToolType.DRAW,
-            ToolType.RULER,
-            ToolType.CROSSHAIR,
-        )
 
         self._initialize_user_interface()
         self._position_toolbar_on_screen()
@@ -138,6 +148,11 @@ class FloatingToolbarWindow(QWidget):
     def drag_handle(self) -> QLabel:
         """Return the toolbar drag handle label."""
         return self._drag_handle
+
+    @property
+    def standby_button(self) -> QPushButton:
+        """Return the Pointer / Standby toggle button."""
+        return self._standby_button
 
     @property
     def draw_button(self) -> QPushButton:
@@ -225,29 +240,38 @@ class FloatingToolbarWindow(QWidget):
         )
         layout.addWidget(self._drag_handle)
 
+        # Dedicated Pointer / Standby (Deselect) button kept outside _tool_buttons
+        self._standby_button: QPushButton = self._create_toolbar_button(
+            "pointer.svg",
+            "Pointer / Standby",
+            "Pointer / Standby — Click to deselect active tool and click through",
+            checkable=True,
+        )
+        self._standby_button.setObjectName("standbyButton")
+
         # Tool toggle buttons
         self._draw_button: QPushButton = self._create_toolbar_button(
             "draw.svg",
             "Draw",
-            "Draw (F1) — Hold Shift for 45° straight lines",
+            "Draw (F1) — Hold Shift for 45° straight lines (click again to deselect)",
             checkable=True,
         )
         self._ruler_button: QPushButton = self._create_toolbar_button(
             "ruler.svg",
             "Ruler",
-            "Ruler (F2) — Hold Shift for vertical (physical px)",
+            "Ruler (F2) — Hold Shift for vertical (physical px) (click again to deselect)",
             checkable=True,
         )
         self._crosshair_button: QPushButton = self._create_toolbar_button(
             "crosshair.svg",
             "Crosshair",
-            "Full-Screen Crosshair (F4) — Hold Ctrl + Scroll to resize lines",
+            "Full-Screen Crosshair (F4) — Hold Ctrl + Scroll to resize lines (click again to deselect)",
             checkable=True,
         )
         self._eraser_button: QPushButton = self._create_toolbar_button(
             "eraser.svg",
             "Eraser",
-            "Eraser (Click or drag over strokes)",
+            "Eraser — Click or drag over strokes (click again to deselect)",
             checkable=True,
         )
 
@@ -287,7 +311,8 @@ class FloatingToolbarWindow(QWidget):
         # Undo and Redo start visually dimmed and disabled until history exists
         self.set_history_state(can_undo=False, can_redo=False)
 
-        # Wire tool toggle buttons
+        # Wire Standby and tool toggle buttons
+        self._standby_button.toggled.connect(self._on_standby_button_toggled)
         self._draw_button.toggled.connect(
             lambda checked: self._on_tool_button_toggled(ToolType.DRAW, checked)
         )
@@ -307,6 +332,7 @@ class FloatingToolbarWindow(QWidget):
         self._clear_all_button.clicked.connect(self.clear_all_requested.emit)
 
         for widget in (
+            self._standby_button,
             self._draw_button,
             self._ruler_button,
             self._crosshair_button,
@@ -318,6 +344,23 @@ class FloatingToolbarWindow(QWidget):
         ):
             layout.addWidget(widget)
 
+        self._sync_standby_button()
+
+    def _sync_standby_button(self) -> None:
+        """Keep standby_button checked whenever no interactive tool is active."""
+        should_be_checked: bool = self.active_tool is None
+        if self._standby_button.isChecked() != should_be_checked:
+            self._standby_button.blockSignals(True)
+            self._standby_button.setChecked(should_be_checked)
+            self._standby_button.blockSignals(False)
+
+    def _on_standby_button_toggled(self, checked: bool) -> None:
+        """Deselect any active tool when checked, or keep checked when already in Standby."""
+        if checked:
+            self.select_tool(None)
+            return
+        self._sync_standby_button()
+
     def _on_tool_button_toggled(self, tool_type: ToolType, checked: bool) -> None:
         """Enforce mutual exclusion between Eraser and drawing tools, and emit tool_changed."""
         if checked:
@@ -327,6 +370,7 @@ class FloatingToolbarWindow(QWidget):
                     other_button.setChecked(False)
                     other_button.blockSignals(False)
 
+        self._sync_standby_button()
         self.tool_changed.emit(self.active_tool)
 
     def select_tool(self, tool_type: ToolType | None) -> None:
@@ -335,6 +379,7 @@ class FloatingToolbarWindow(QWidget):
         Args:
             tool_type: The ToolType to activate, or None to deselect everything.
         """
+        previous_tool: ToolType | None = self.active_tool
         for candidate_type, button in self._tool_buttons.items():
             should_check: bool = candidate_type is tool_type
             if button.isChecked() != should_check:
@@ -342,7 +387,10 @@ class FloatingToolbarWindow(QWidget):
                 button.setChecked(should_check)
                 button.blockSignals(False)
 
-        self.tool_changed.emit(self.active_tool)
+        self._sync_standby_button()
+        new_tool: ToolType | None = self.active_tool
+        if new_tool is not previous_tool:
+            self.tool_changed.emit(new_tool)
 
     def toggle_tool(self, tool_type: ToolType) -> None:
         """Toggle a specific tool button on or off."""

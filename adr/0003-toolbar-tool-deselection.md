@@ -50,7 +50,7 @@ We will make deselecting tools directly from `FloatingToolbarWindow` unmistakabl
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 
