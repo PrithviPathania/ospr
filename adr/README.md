@@ -15,9 +15,9 @@ This directory contains Architecture Decision Records proposing upcoming feature
 | [ADR 9](0009-version-and-build-display.md) | Application version and build information display | Proposed |
 | [ADR 10](0010-cd-and-deployment.md) | Continuous delivery, packaging, and deployment pipeline | Proposed |
 | [ADR 11](0011-build-and-diagnostic-logging.md) | Build-time and runtime diagnostic logging | Proposed |
-| [ADR 12](0012-crosshair-opacity-slider-menu.md) | Crosshair opacity slider via right-click flyout menu | Proposed |
-| [ADR 13](0013-marking-visibility-toggles-and-hotkeys.md) | Non-destructive marking visibility toggles, right-click menus, eye toolbar button, and hotkeys | Proposed |
-| [ADR 14](0014-single-screen-crosshair-bounds.md) | Confine crosshairs strictly to the clicked display monitor | Proposed |
+| [ADR 12](0012-crosshair-opacity-slider-menu.md) | Crosshair opacity slider via right-click flyout menu | Implemented |
+| [ADR 13](0013-marking-visibility-toggles-and-hotkeys.md) | Non-destructive marking visibility toggles, right-click menus, eye toolbar button, and hotkeys | Implemented |
+| [ADR 14](0014-single-screen-crosshair-bounds.md) | Confine crosshairs strictly to the clicked display monitor | Implemented |
 
 ## Shared Cross-ADR Building Blocks
 

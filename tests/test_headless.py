@@ -8,6 +8,9 @@ Covers:
 - EraseStrokesCommand restoring erased strokes on undo
 - Clear All undo/redo behavior
 - Crosshair Ctrl+scroll line scaling, wheel accumulation, hit-testing, and HUD clamping
+- Crosshair opacity conversion, preview alpha scaling, and left-anchored popup geometry (ADR 12)
+- Non-destructive marking visibility state, eraser filtering, and F1–F8 bindings (ADR 13)
+- Single-screen crosshair bounds validation, hit-test isolation, and bounded dirty rects (ADR 14)
 """
 
 from __future__ import annotations
@@ -15,7 +18,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from pynput import keyboard
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
 
 from ospr.history import (
     AddStrokeCommand,
@@ -24,17 +28,24 @@ from ospr.history import (
     HistoryManager,
     UndoRedoHistory,
 )
+from ospr.hotkeys import HotkeyBindings
 from ospr.models import (
     AxisAlignedRulerStroke,
     FreehandStroke,
     FullscreenCrosshairStroke,
     StraightLineStroke,
 )
-from ospr.overlay.screen_drawing_overlay_window import ScreenDrawingOverlayWindow
+from ospr.overlay.screen_drawing_overlay_window import (
+    MarkingVisibilityState,
+    ScreenDrawingOverlayWindow,
+)
+from ospr.toolbar.tool_context_popup import compute_left_anchored_popup_position
 from ospr.tools.eraser_tool import EraserTool
 from ospr.tools.fullscreen_crosshair_tool import (
     CROSSHAIR_ZOOM_LEVELS,
+    DEFAULT_CROSSHAIR_OPACITY,
     FullscreenCrosshairTool,
+    opacity_percent_to_alpha,
 )
 from ospr.tools.ruler_tool import RulerMeasurement, RulerTool
 
@@ -710,3 +721,306 @@ class TestCrosshairLineZoomHeadless:
         tool.reset_zoom()
         assert tool.zoom_factor == 1.0
         assert tool.line_width == 2
+
+
+# ---------------------------------------------------------------------------
+# 8. Crosshair Opacity & Left-Anchored Popup Geometry (ADR 12)
+# ---------------------------------------------------------------------------
+
+
+class TestCrosshairOpacityAndPopupGeometryHeadless:
+    """Headless tests for opacity_percent_to_alpha, preview alpha scaling, and popup placement."""
+
+    @pytest.mark.parametrize(
+        ("percent", "max_alpha", "expected"),
+        [
+            (-25, 255, 0),
+            (0, 255, 0),
+            (50, 255, 128),
+            (86, 255, 219),
+            (100, 255, 255),
+            (150, 255, 255),
+            (86, 150, 129),
+            (86, 134, 115),
+            (0, 150, 0),
+            (100, 150, 150),
+        ],
+    )
+    def test_opacity_percent_to_alpha_clamping_and_scaling(
+        self, percent: int, max_alpha: int, expected: int
+    ) -> None:
+        assert opacity_percent_to_alpha(percent, max_alpha) == expected
+
+    def test_crosshair_tool_preview_alpha_scaling(self) -> None:
+        tool = FullscreenCrosshairTool()
+        assert tool.opacity_percent == DEFAULT_CROSSHAIR_OPACITY == 86
+        assert tool.passive_guide_alpha == 129
+        assert tool.scaled_preview_alpha == 115
+
+        tool.set_opacity(0)
+        assert tool.opacity_percent == 0
+        assert tool.passive_guide_alpha == 0
+        assert tool.scaled_preview_alpha == 0
+
+        tool.set_opacity(100)
+        assert tool.opacity_percent == 100
+        assert tool.passive_guide_alpha == 150
+        assert tool.scaled_preview_alpha == 134
+
+        # Out-of-range values clamp cleanly to [0, 100]
+        tool.set_opacity(-50)
+        assert tool.opacity_percent == 0
+        tool.set_opacity(250)
+        assert tool.opacity_percent == 100
+
+    def test_popup_left_positioning_right_flip_and_negative_monitor_clamping(self) -> None:
+        popup_size = QSize(220, 96)
+
+        # 1. Default right-docked toolbar -> opens cleanly to the LEFT of the toolbar
+        primary = QRect(0, 0, 1920, 1080)
+        toolbar_right = QRect(1850, 200, 62, 460)
+        button_right = QRect(1858, 360, 46, 46)
+        pos_left = compute_left_anchored_popup_position(
+            button_right, toolbar_right, popup_size, primary
+        )
+        assert pos_left.x() == toolbar_right.left() - 8 - popup_size.width()
+        assert pos_left.y() == (360 + 23) - (96 // 2)
+        assert primary.contains(QRect(pos_left, popup_size))
+
+        # 2. Toolbar dragged to far left edge -> flips to the RIGHT of the toolbar
+        toolbar_left = QRect(12, 200, 62, 460)
+        button_left = QRect(20, 360, 46, 46)
+        pos_flipped = compute_left_anchored_popup_position(
+            button_left, toolbar_left, popup_size, primary
+        )
+        assert pos_flipped.x() == toolbar_left.right() + 1 + 8
+        assert primary.contains(QRect(pos_flipped, popup_size))
+
+        # 3. Negative-offset left monitor (-1920..0) -> both normal left and flipped right clamp
+        left_monitor = QRect(-1920, -200, 1920, 1080)
+        toolbar_neg_right = QRect(-100, 100, 62, 460)
+        button_neg_right = QRect(-92, 260, 46, 46)
+        pos_neg_left = compute_left_anchored_popup_position(
+            button_neg_right, toolbar_neg_right, popup_size, left_monitor
+        )
+        assert pos_neg_left.x() == toolbar_neg_right.left() - 8 - popup_size.width()
+        assert left_monitor.contains(QRect(pos_neg_left, popup_size))
+
+        toolbar_neg_far_left = QRect(-1910, -195, 62, 460)
+        button_neg_top = QRect(-1902, -190, 46, 46)
+        pos_neg_flipped = compute_left_anchored_popup_position(
+            button_neg_top, toolbar_neg_far_left, popup_size, left_monitor
+        )
+        assert pos_neg_flipped.x() == toolbar_neg_far_left.right() + 1 + 8
+        assert pos_neg_flipped.y() == left_monitor.top() + 8
+        assert left_monitor.contains(QRect(pos_neg_flipped, popup_size))
+
+
+# ---------------------------------------------------------------------------
+# 9. Non-Destructive Marking Visibility, Eraser Skipping & Hotkeys (ADR 13)
+# ---------------------------------------------------------------------------
+
+
+class TestMarkingVisibilityAndBindingsHeadless:
+    """Headless tests for MarkingVisibilityState, EraserTool visibility filtering, and F1-F8."""
+
+    def test_visibility_state_all_stroke_types_and_hide_all_mask(self) -> None:
+        freehand = FreehandStroke(points=(QPoint(0, 0), QPoint(50, 50)))
+        straight = StraightLineStroke(QPoint(10, 10), QPoint(80, 10))
+        ruler = AxisAlignedRulerStroke(QPoint(10, 40), QPoint(150, 40))
+        crosshair = FullscreenCrosshairStroke(QPoint(200, 200))
+
+        default_state = MarkingVisibilityState()
+        for stroke in (freehand, straight, ruler, crosshair):
+            assert default_state.is_stroke_visible(stroke) is True
+
+        # Hide Pen hides both Freehand and StraightLine only
+        pen_hidden = MarkingVisibilityState(hide_pen=True)
+        assert pen_hidden.is_stroke_visible(freehand) is False
+        assert pen_hidden.is_stroke_visible(straight) is False
+        assert pen_hidden.is_stroke_visible(ruler) is True
+        assert pen_hidden.is_stroke_visible(crosshair) is True
+
+        # Hide Rulers hides Ruler only
+        ruler_hidden = MarkingVisibilityState(hide_rulers=True)
+        assert ruler_hidden.is_stroke_visible(freehand) is True
+        assert ruler_hidden.is_stroke_visible(straight) is True
+        assert ruler_hidden.is_stroke_visible(ruler) is False
+        assert ruler_hidden.is_stroke_visible(crosshair) is True
+
+        # Hide Crosshairs hides Crosshair only
+        cross_hidden = MarkingVisibilityState(hide_crosshairs=True)
+        assert cross_hidden.is_stroke_visible(freehand) is True
+        assert cross_hidden.is_stroke_visible(straight) is True
+        assert cross_hidden.is_stroke_visible(ruler) is True
+        assert cross_hidden.is_stroke_visible(crosshair) is False
+
+        # Hide All overrides everything while preserving per-category flags
+        all_hidden = MarkingVisibilityState(hide_all=True, hide_rulers=True)
+        for stroke in (freehand, straight, ruler, crosshair):
+            assert all_hidden.is_stroke_visible(stroke) is False
+
+        # unhidden_for_stroke clears hide_all and the matching category only
+        after_pen = all_hidden.unhidden_for_stroke(freehand)
+        assert after_pen == MarkingVisibilityState(
+            hide_all=False,
+            hide_pen=False,
+            hide_rulers=True,
+            hide_crosshairs=False,
+        )
+        assert after_pen.is_stroke_visible(freehand) is True
+        assert after_pen.is_stroke_visible(ruler) is False
+
+    def test_eraser_tool_skips_hidden_strokes(self) -> None:
+        history = UndoRedoHistory()
+        pen = StraightLineStroke(QPoint(50, 100), QPoint(150, 100))
+        ruler = AxisAlignedRulerStroke(QPoint(50, 100), QPoint(150, 100))
+        crosshair = FullscreenCrosshairStroke(QPoint(100, 100))
+        for stroke in (pen, ruler, crosshair):
+            history.add_stroke(stroke)
+
+        state = MarkingVisibilityState(hide_crosshairs=True, hide_rulers=True)
+        eraser = EraserTool(
+            history=history,
+            radius=18.0,
+            is_stroke_visible=lambda stroke: state.is_stroke_visible(stroke),
+        )
+        eraser.handle_mouse_press(QPoint(100, 100))
+        eraser.handle_mouse_release(QPoint(100, 100))
+
+        # Only visible pen stroke was erased; hidden ruler and crosshair stay untouched
+        assert history.strokes == (ruler, crosshair)
+
+        # With hide_all=True, erasing hits nothing at all
+        state = MarkingVisibilityState(hide_all=True)
+        eraser.handle_mouse_press(QPoint(100, 100))
+        eraser.handle_mouse_release(QPoint(100, 100))
+        assert history.strokes == (ruler, crosshair)
+
+    def test_hotkey_bindings_eight_keys_and_uniqueness(self) -> None:
+        defaults = HotkeyBindings()
+        assert defaults.toggle_drawing == keyboard.Key.f1
+        assert defaults.toggle_ruler == keyboard.Key.f2
+        assert defaults.clear_all == keyboard.Key.f3
+        assert defaults.toggle_crosshair == keyboard.Key.f4
+        assert defaults.toggle_hide_all == keyboard.Key.f5
+        assert defaults.toggle_hide_pen == keyboard.Key.f6
+        assert defaults.toggle_hide_ruler == keyboard.Key.f7
+        assert defaults.toggle_hide_crosshair == keyboard.Key.f8
+
+        with pytest.raises(ValueError, match="distinct"):
+            HotkeyBindings(
+                toggle_hide_all=keyboard.Key.f1,
+            )
+        with pytest.raises(ValueError, match="distinct"):
+            HotkeyBindings(
+                toggle_hide_pen=keyboard.Key.f8,
+            )
+
+
+# ---------------------------------------------------------------------------
+# 10. Single-Screen Crosshair Bounds (ADR 14)
+# ---------------------------------------------------------------------------
+
+
+class TestSingleScreenCrosshairBoundsHeadless:
+    """Headless tests for monitor-confined crosshair hit-testing, validation, and dirty rects."""
+
+    def test_screen_bounds_validation_and_immutability(self) -> None:
+        with pytest.raises(ValueError, match="non-empty"):
+            FullscreenCrosshairStroke(center_point=QPoint(100, 100), screen_bounds=QRect())
+        with pytest.raises(ValueError, match="non-empty"):
+            FullscreenCrosshairStroke(
+                center_point=QPoint(100, 100),
+                screen_bounds=QRect(0, 0, 0, 300),
+            )
+        with pytest.raises(ValueError, match="non-empty"):
+            FullscreenCrosshairStroke(
+                center_point=QPoint(100, 100),
+                screen_bounds=QRect(0, 0, 400, -10),
+            )
+
+        mutable_bounds = QRect(0, 0, 400, 300)
+        stroke = FullscreenCrosshairStroke(
+            center_point=QPoint(200, 150),
+            screen_bounds=mutable_bounds,
+        )
+        mutable_bounds.setWidth(999)
+        assert stroke.screen_bounds == QRect(0, 0, 400, 300)
+
+    def test_hit_test_confined_to_owning_monitor_even_at_3600px(self) -> None:
+        mon1 = QRect(0, 0, 400, 300)
+        mon2 = QRect(400, 0, 400, 300)
+        neg_mon = QRect(-1920, 0, 1920, 1080)
+
+        # Standard 2px crosshair on Monitor 1
+        thin = FullscreenCrosshairStroke(
+            center_point=QPoint(200, 150),
+            line_width=2,
+            screen_bounds=mon1,
+        )
+        assert thin.hit_test(QPoint(50, 150), 15.0) is True
+        assert thin.hit_test(QPoint(399, 150), 15.0) is True
+        # Deep on Monitor 2 along same y=150 -> rejected
+        assert thin.hit_test(QPoint(450, 150), 15.0) is False
+        assert thin.hit_test(QPoint(mon2.center().x(), 150), 15.0) is False
+
+        # Wide 50px and full-screen 3600px crosshairs on Monitor 1 still reject Monitor 2!
+        for wide_px in (50, 3600):
+            wide = FullscreenCrosshairStroke(
+                center_point=QPoint(350, 150),
+                line_width=wide_px,
+                screen_bounds=mon1,
+            )
+            assert wide.hit_test(QPoint(380, 165), 15.0) is True
+            # Even though effective_radius for 3600px is ~1814px, Monitor 2 (x=450) is rejected
+            assert wide.hit_test(QPoint(450, 150), 15.0) is False
+
+        # Negative-offset left monitor rejects primary monitor coordinates
+        neg_wide = FullscreenCrosshairStroke(
+            center_point=QPoint(-100, 400),
+            line_width=3600,
+            screen_bounds=neg_mon,
+        )
+        assert neg_wide.hit_test(QPoint(-500, 400), 15.0) is True
+        assert neg_wide.hit_test(QPoint(100, 400), 15.0) is False
+
+        # Legacy screen_bounds=None preserves unbounded full-canvas behavior
+        legacy = FullscreenCrosshairStroke(center_point=QPoint(200, 150), screen_bounds=None)
+        assert legacy.hit_test(QPoint(750, 150), 15.0) is True
+
+    def test_dirty_rects_confined_to_screen_bounds(self) -> None:
+        mon1 = QRect(0, 0, 400, 300)
+        h_strip, v_strip = FullscreenCrosshairTool.dirty_rects_for_point(
+            QPoint(390, 150),
+            canvas_width=800,
+            canvas_height=300,
+            padding=1808,  # 3600px width padding
+            screen_bounds=mon1,
+        )
+        assert mon1.contains(h_strip)
+        assert mon1.contains(v_strip)
+        assert h_strip.right() <= 399
+        assert v_strip.right() <= 399
+
+        # Negative monitor coordinates
+        neg_mon = QRect(-1920, 0, 1920, 1080)
+        nh, nv = FullscreenCrosshairTool.dirty_rects_for_point(
+            QPoint(-50, 500),
+            canvas_width=3840,
+            canvas_height=1080,
+            padding=50,
+            screen_bounds=neg_mon,
+        )
+        assert neg_mon.contains(nh)
+        assert neg_mon.contains(nv)
+
+        # Legacy screen_bounds=None spans full canvas width/height
+        lh, lv = FullscreenCrosshairTool.dirty_rects_for_point(
+            QPoint(200, 150),
+            canvas_width=800,
+            canvas_height=300,
+            padding=12,
+        )
+        assert lh.width() == 800
+        assert lv.height() == 300
