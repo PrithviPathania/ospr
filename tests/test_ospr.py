@@ -11,7 +11,14 @@ from unittest.mock import patch
 
 from pynput import keyboard
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
-from PySide6.QtGui import QIcon, QImage, QKeyEvent, QMouseEvent, QPainter
+from PySide6.QtGui import (
+    QIcon,
+    QImage,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QWheelEvent,
+)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication
 
@@ -207,6 +214,241 @@ class TestFullscreenCrosshairTool(OsprTestCase):
         # Releasing after click does not create a duplicate stroke
         tool.handle_mouse_release(QPoint(320, 240))
         self.assertEqual(len(committed), 1)
+
+
+def _make_wheel_event(
+    position: QPointF,
+    delta_y: int,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.ControlModifier,
+) -> QWheelEvent:
+    """Construct a QWheelEvent for unit testing overlay Ctrl+Scroll behavior."""
+    return QWheelEvent(
+        position,
+        position,
+        QPoint(0, 0),
+        QPoint(0, delta_y),
+        Qt.MouseButton.NoButton,
+        modifiers,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+
+
+class TestCrosshairCtrlScrollZoom(OsprTestCase):
+    """Widget and integration tests for ADR 2 Crosshair Ctrl+Scroll line scaling."""
+
+    def test_wheel_event_scoped_exclusively_to_interactive_crosshair_with_ctrl(self) -> None:
+        overlay = ScreenDrawingOverlayWindow()
+        overlay.resize(800, 600)
+
+        # 1. STANDBY mode -> ignored
+        ev_standby = _make_wheel_event(QPointF(200, 150), 120)
+        ev_standby.ignore()
+        overlay.wheelEvent(ev_standby)
+        self.assertFalse(ev_standby.isAccepted())
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        self.assertEqual(overlay.crosshair_tool.line_width, 2)
+
+        # 2. Other active tools (DRAW, RULER, ERASER) -> ignored
+        for other_tool in (ToolType.DRAW, ToolType.RULER, ToolType.ERASER):
+            overlay.set_active_tool(other_tool)
+            ev_other = _make_wheel_event(QPointF(200, 150), 120)
+            ev_other.ignore()
+            overlay.wheelEvent(ev_other)
+            self.assertFalse(ev_other.isAccepted())
+            self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+
+        # 3. CROSSHAIR without Ctrl modifier -> ignored
+        overlay.set_active_tool(ToolType.CROSSHAIR)
+        ev_no_ctrl = _make_wheel_event(
+            QPointF(200, 150),
+            120,
+            modifiers=Qt.KeyboardModifier.NoModifier,
+        )
+        ev_no_ctrl.ignore()
+        overlay.wheelEvent(ev_no_ctrl)
+        self.assertFalse(ev_no_ctrl.isAccepted())
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+
+        # 4. CROSSHAIR with Ctrl+Scroll up -> accepted, scales line width up
+        ev_zoom_in = _make_wheel_event(QPointF(200, 150), 120 * 2)  # 1.0 -> 1.5 -> 2.0
+        ev_zoom_in.ignore()
+        overlay.wheelEvent(ev_zoom_in)
+        self.assertTrue(ev_zoom_in.isAccepted())
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 2.0)
+        self.assertEqual(overlay.crosshair_tool.line_width, 4)
+
+        # 5. Ctrl+Scroll down back to 1.0x -> returns to 2px and hides HUD
+        ev_zoom_out = _make_wheel_event(QPointF(200, 150), -120 * 2)
+        overlay.wheelEvent(ev_zoom_out)
+        self.assertTrue(ev_zoom_out.isAccepted())
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        self.assertEqual(overlay.crosshair_tool.line_width, 2)
+        self.assertTrue(overlay.crosshair_tool.hud_rect().isEmpty())
+
+    def test_click_commits_scaled_crosshair_lines_and_preserves_zoom_factor(self) -> None:
+        overlay = ScreenDrawingOverlayWindow()
+        overlay.resize(800, 600)
+        overlay.set_active_tool(ToolType.CROSSHAIR)
+
+        # Click at default 1.0x -> stamps 2px stroke
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(150, 120),
+                QPointF(150, 120),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+
+        # Zoom up 5 steps to 6.0x (12px) and click twice consecutively
+        overlay.wheelEvent(_make_wheel_event(QPointF(300, 220), 120 * 5))
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 6.0)
+        self.assertEqual(overlay.crosshair_tool.line_width, 12)
+
+        for target in (QPoint(300, 220), QPoint(450, 340)):
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(target),
+                    QPointF(target),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 6.0)
+        self.assertEqual(len(overlay.history.strokes), 3)
+        s0, s1, s2 = overlay.history.strokes
+        self.assertIsInstance(s0, FullscreenCrosshairStroke)
+        self.assertIsInstance(s1, FullscreenCrosshairStroke)
+        self.assertIsInstance(s2, FullscreenCrosshairStroke)
+        self.assertEqual(s0.center_point, QPoint(150, 120))
+        self.assertEqual(s0.line_width, 2)
+        self.assertEqual(s1.center_point, QPoint(300, 220))
+        self.assertEqual(s1.line_width, 12)
+        self.assertEqual(s2.center_point, QPoint(450, 340))
+        self.assertEqual(s2.line_width, 12)
+
+        # Undo and Redo preserve exact line widths
+        overlay.undo()
+        self.assertEqual(len(overlay.history.strokes), 2)
+        overlay.redo()
+        self.assertEqual(len(overlay.history.strokes), 3)
+        self.assertEqual(overlay.history.strokes[2].line_width, 12)
+
+    def test_leave_preserves_zoom_while_deactivation_and_standby_reset(self) -> None:
+        overlay = ScreenDrawingOverlayWindow()
+        overlay.resize(800, 600)
+        overlay.set_active_tool(ToolType.CROSSHAIR)
+        overlay.wheelEvent(_make_wheel_event(QPointF(200, 150), 120 * 4))  # 4.0x (8px)
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 4.0)
+        self.assertEqual(overlay.crosshair_tool.line_width, 8)
+
+        # leaveEvent clears passive preview while preserving zoom_factor
+        overlay.leaveEvent(QEvent(QEvent.Type.Leave))
+        self.assertIsNone(overlay.crosshair_tool.cursor_position)
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 4.0)
+
+        # Switching to another tool resets zoom to 1.0x (2px)
+        overlay.set_active_tool(ToolType.DRAW)
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        self.assertEqual(overlay.crosshair_tool.line_width, 2)
+
+        # Reactivating Crosshair starts at 1.0x; switching to STANDBY resets zoom
+        overlay.set_active_tool(ToolType.CROSSHAIR)
+        overlay.wheelEvent(_make_wheel_event(QPointF(200, 150), 120 * 3))  # 3.0x (6px)
+        self.assertEqual(overlay.crosshair_tool.line_width, 6)
+        overlay.set_mode(OverlayMode.STANDBY)
+        self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+        self.assertEqual(overlay.crosshair_tool.line_width, 2)
+
+    def test_rendered_committed_crosshair_lines_grow_visibly_wider_when_zoomed(
+        self,
+    ) -> None:
+        # Render baseline 2px committed crosshair vs. zoomed 16px committed crosshair
+        overlay_base = ScreenDrawingOverlayWindow()
+        overlay_base.setWindowFlags(Qt.WindowType.Widget)
+        overlay_base.resize(400, 300)
+        overlay_base.set_active_tool(ToolType.CROSSHAIR)
+        overlay_base.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(200, 150),
+                QPointF(200, 150),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay_base.crosshair_tool.clear_preview()
+        img_base: QImage = overlay_base.grab().toImage()
+
+        overlay_zoomed = ScreenDrawingOverlayWindow()
+        overlay_zoomed.setWindowFlags(Qt.WindowType.Widget)
+        overlay_zoomed.resize(400, 300)
+        overlay_zoomed.set_active_tool(ToolType.CROSSHAIR)
+        overlay_zoomed.wheelEvent(_make_wheel_event(QPointF(200, 150), 120 * 6))  # 8x (16px)
+        self.assertEqual(overlay_zoomed.crosshair_tool.line_width, 16)
+        overlay_zoomed.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(200, 150),
+                QPointF(200, 150),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay_zoomed.crosshair_tool.clear_preview()
+        img_zoomed: QImage = overlay_zoomed.grab().toImage()
+
+        # Count painted purple pixels along vertical slices strictly away from x=200
+        def painted_thickness_at(image: QImage) -> int:
+            best = 0
+            for sample_x in range(20, 160, 5):
+                count = sum(
+                    1
+                    for y in range(130, 171)
+                    if image.pixelColor(sample_x, y).red() > 100
+                    and image.pixelColor(sample_x, y).blue() > 150
+                )
+                best = max(best, count)
+            return best
+
+        base_thickness = painted_thickness_at(img_base)
+        zoomed_thickness = painted_thickness_at(img_zoomed)
+        self.assertGreaterEqual(base_thickness, 2)
+        self.assertLessEqual(base_thickness, 4)
+        self.assertGreaterEqual(zoomed_thickness, 14)
+        self.assertGreater(zoomed_thickness, base_thickness * 3)
+
+        # Scrolling to maximum zoom covers the entire overlay canvas cleanly
+        overlay_full = ScreenDrawingOverlayWindow()
+        overlay_full.setWindowFlags(Qt.WindowType.Widget)
+        overlay_full.resize(400, 300)
+        overlay_full.set_active_tool(ToolType.CROSSHAIR)
+        overlay_full.wheelEvent(_make_wheel_event(QPointF(200, 150), 120 * 25))
+        self.assertEqual(overlay_full.crosshair_tool.line_width, 3600)
+        overlay_full.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(200, 150),
+                QPointF(200, 150),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay_full.crosshair_tool.clear_preview()
+        img_full: QImage = overlay_full.grab().toImage()
+        for corner in (QPoint(5, 5), QPoint(394, 5), QPoint(5, 294), QPoint(394, 294)):
+            pixel = img_full.pixelColor(corner)
+            self.assertGreater(pixel.red(), 100)
+            self.assertGreater(pixel.blue(), 150)
 
 
 class TestEraserToolAndUndoRedoHistory(OsprTestCase):

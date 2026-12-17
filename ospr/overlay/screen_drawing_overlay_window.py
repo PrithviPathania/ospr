@@ -7,6 +7,7 @@ import math
 import sys
 from collections.abc import Iterable
 from ctypes import wintypes
+from dataclasses import dataclass
 from enum import Enum
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, Signal
@@ -21,6 +22,7 @@ from PySide6.QtGui import (
     QPen,
     QScreen,
     QShowEvent,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -33,7 +35,10 @@ from ospr.models.straight_line_stroke import StraightLineStroke
 from ospr.models.stroke import Stroke
 from ospr.tools.drawing_tool import ToolType
 from ospr.tools.eraser_tool import EraserTool
-from ospr.tools.fullscreen_crosshair_tool import FullscreenCrosshairTool
+from ospr.tools.fullscreen_crosshair_tool import (
+    DEFAULT_WHEEL_DELTA_PER_STEP,
+    FullscreenCrosshairTool,
+)
 from ospr.tools.ruler_tool import RulerTool
 
 _GWL_EXSTYLE: int = -20
@@ -47,6 +52,15 @@ _SWP_FRAMECHANGED: int = 0x0020
 
 _DIRTY_RECT_PADDING: int = 12
 _ERASER_SEARCH_RADIUS: float = 18.0
+
+
+@dataclass(frozen=True, slots=True)
+class DisplayContext:
+    """Resolved active display metadata for overlay tools."""
+
+    screen: QScreen | None
+    screen_bounds: QRect
+    device_pixel_ratio: float
 
 
 class OverlayMode(Enum):
@@ -303,8 +317,8 @@ class ScreenDrawingOverlayWindow(QWidget):
         self.update()
         self.display_geometry_changed.emit()
 
-    def _update_ruler_display_context(self, reference_point: QPoint) -> None:
-        """Resolve per-monitor screen bounds and HiDPI devicePixelRatio for RulerTool."""
+    def _resolve_display_context(self, reference_point: QPoint) -> DisplayContext:
+        """Resolve active QScreen, overlay-local screen bounds, and HiDPI devicePixelRatio."""
         global_point: QPoint = self.mapToGlobal(reference_point)
         screen: QScreen | None = QApplication.screenAt(global_point)
         if screen is None:
@@ -324,16 +338,85 @@ class ScreenDrawingOverlayWindow(QWidget):
                 screen_dpr: float = float(screen.devicePixelRatio())
                 if screen_dpr <= 0.0:
                     screen_dpr = float(self.devicePixelRatioF())
-                self._ruler_tool.set_display_context(
+                return DisplayContext(
+                    screen=screen,
                     screen_bounds=screen_local,
                     device_pixel_ratio=screen_dpr if screen_dpr > 0.0 else 1.0,
                 )
-                return
 
         widget_dpr: float = float(self.devicePixelRatioF())
-        self._ruler_tool.set_display_context(
+        return DisplayContext(
+            screen=screen,
             screen_bounds=self.rect(),
             device_pixel_ratio=widget_dpr if widget_dpr > 0.0 else 1.0,
+        )
+
+    def _update_ruler_display_context(self, reference_point: QPoint) -> None:
+        """Resolve per-monitor screen bounds and HiDPI devicePixelRatio for RulerTool."""
+        context: DisplayContext = self._resolve_display_context(reference_point)
+        self._ruler_tool.set_display_context(
+            screen_bounds=context.screen_bounds,
+            device_pixel_ratio=context.device_pixel_ratio,
+        )
+
+    def _update_crosshair_display_context(
+        self,
+        reference_point: QPoint,
+    ) -> DisplayContext:
+        """Resolve per-monitor bounds for FullscreenCrosshairTool's zoom badge HUD."""
+        context: DisplayContext = self._resolve_display_context(reference_point)
+        self._crosshair_tool.set_display_context(
+            context.screen_bounds,
+            context.device_pixel_ratio,
+        )
+        return context
+
+    def _repaint_crosshair_preview(
+        self,
+        previous_pos: QPoint | None,
+        previous_padding: int,
+        previous_hud: QRect,
+        new_pos: QPoint | None,
+        new_padding: int,
+        new_hud: QRect,
+    ) -> None:
+        """Invalidate previous and current crosshair strips alongside zoom HUD bounds."""
+        canvas_width: int = self.width()
+        canvas_height: int = self.height()
+
+        if previous_pos is not None:
+            for strip in FullscreenCrosshairTool.dirty_rects_for_point(
+                previous_pos,
+                canvas_width,
+                canvas_height,
+                previous_padding,
+            ):
+                self.update(strip)
+
+        if new_pos is not None:
+            for strip in FullscreenCrosshairTool.dirty_rects_for_point(
+                new_pos,
+                canvas_width,
+                canvas_height,
+                new_padding,
+            ):
+                self.update(strip)
+
+        hud_dirty: QRect = QRect()
+        if not previous_hud.isEmpty():
+            hud_dirty = previous_hud
+        if not new_hud.isEmpty():
+            hud_dirty = new_hud if hud_dirty.isEmpty() else hud_dirty.united(new_hud)
+        if not hud_dirty.isEmpty():
+            self.update(hud_dirty)
+
+    @staticmethod
+    def _is_crosshair_zoom_modifier(modifiers: Qt.KeyboardModifier) -> bool:
+        """Return True when the Ctrl zoom modifier is held (supports macOS physical Ctrl)."""
+        if bool(modifiers & Qt.KeyboardModifier.ControlModifier):
+            return True
+        return sys.platform == "darwin" and bool(
+            modifiers & Qt.KeyboardModifier.MetaModifier
         )
 
     def showEvent(self, event: QShowEvent) -> None:
@@ -353,9 +436,15 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._mode = mode
         is_standby: bool = mode is OverlayMode.STANDBY
         if is_standby:
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
+                _DIRTY_RECT_PADDING
+            )
             self._cancel_active_gesture()
+            self._crosshair_tool.reset_zoom()
             self._crosshair_tool.clear_preview()
             self._eraser_tool.clear_preview()
+            if not previous_hud.isEmpty():
+                self.update(previous_hud)
 
         self._apply_click_through_state(is_standby)
         self.mode_changed.emit(self._mode)
@@ -379,7 +468,10 @@ class ScreenDrawingOverlayWindow(QWidget):
             tool: The selected ToolType, or None to enter STANDBY mode.
         """
         previous_tool: ToolType | None = self._active_tool
+        previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
         self._cancel_active_gesture()
+        if tool is not ToolType.CROSSHAIR:
+            self._crosshair_tool.reset_zoom()
         self._crosshair_tool.clear_preview()
         self._eraser_tool.clear_preview()
         self._active_tool = tool
@@ -393,9 +485,13 @@ class ScreenDrawingOverlayWindow(QWidget):
             local_cursor: QPoint = self.mapFromGlobal(QCursor.pos())
             if self.rect().contains(local_cursor):
                 if tool is ToolType.CROSSHAIR:
+                    self._update_crosshair_display_context(local_cursor)
                     self._crosshair_tool.handle_mouse_move(local_cursor)
                 elif tool is ToolType.ERASER:
                     self._eraser_tool.handle_mouse_move(local_cursor)
+
+        if not previous_hud.isEmpty():
+            self.update(previous_hud)
 
         if previous_tool in (ToolType.CROSSHAIR, ToolType.ERASER) or tool in (
             ToolType.CROSSHAIR,
@@ -512,12 +608,16 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         for stroke in strokes:
             if isinstance(stroke, FullscreenCrosshairStroke):
+                strip_padding: int = FullscreenCrosshairTool.strip_padding_for_width(
+                    stroke.line_width,
+                    _DIRTY_RECT_PADDING,
+                )
                 horizontal_strip, vertical_strip = (
                     FullscreenCrosshairTool.dirty_rects_for_point(
                         stroke.center_point,
                         canvas_width,
                         canvas_height,
-                        _DIRTY_RECT_PADDING,
+                        strip_padding,
                     )
                 )
                 self.update(horizontal_strip)
@@ -637,19 +737,67 @@ class ScreenDrawingOverlayWindow(QWidget):
             return
         super().keyReleaseEvent(event)
 
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        """Scale crosshair line size via Ctrl+Scroll exclusively in interactive Crosshair mode."""
+        if (
+            self._mode is not OverlayMode.INTERACTIVE
+            or self._active_tool is not ToolType.CROSSHAIR
+            or not self._is_crosshair_zoom_modifier(event.modifiers())
+        ):
+            super().wheelEvent(event)
+            return
+
+        position: QPoint = event.position().toPoint()
+        self._raw_cursor_position = position
+        previous_pos: QPoint | None = self._crosshair_tool.cursor_position
+        previous_padding: int = self._crosshair_tool.current_strip_padding(
+            _DIRTY_RECT_PADDING
+        )
+        previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+
+        self._update_crosshair_display_context(position)
+        self._crosshair_tool.handle_mouse_move(position)
+        step_delta: int = int(
+            getattr(QWheelEvent, "DefaultDeltasPerStep", DEFAULT_WHEEL_DELTA_PER_STEP)
+        )
+        self._crosshair_tool.apply_wheel_delta(
+            event.angleDelta().y(),
+            step_delta=step_delta,
+        )
+
+        new_padding: int = self._crosshair_tool.current_strip_padding(
+            _DIRTY_RECT_PADDING
+        )
+        new_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+        self._repaint_crosshair_preview(
+            previous_pos,
+            previous_padding,
+            previous_hud,
+            position,
+            new_padding,
+            new_hud,
+        )
+        event.accept()
+
     def leaveEvent(self, event: QEvent) -> None:
         """Clear passive cursor previews when the pointer leaves the overlay window."""
         if self._active_tool is ToolType.CROSSHAIR:
             previous_pos: QPoint | None = self._crosshair_tool.cursor_position
+            previous_padding: int = self._crosshair_tool.current_strip_padding(
+                _DIRTY_RECT_PADDING
+            )
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
+                _DIRTY_RECT_PADDING
+            )
             self._crosshair_tool.clear_preview()
-            if previous_pos is not None:
-                for strip in FullscreenCrosshairTool.dirty_rects_for_point(
-                    previous_pos,
-                    self.width(),
-                    self.height(),
-                    _DIRTY_RECT_PADDING,
-                ):
-                    self.update(strip)
+            self._repaint_crosshair_preview(
+                previous_pos,
+                previous_padding,
+                previous_hud,
+                None,
+                _DIRTY_RECT_PADDING,
+                QRect(),
+            )
         elif self._active_tool is ToolType.ERASER:
             previous_pos = self._eraser_tool.cursor_position
             self._eraser_tool.clear_preview()
@@ -705,7 +853,24 @@ class ScreenDrawingOverlayWindow(QWidget):
             return
 
         if self._active_tool is ToolType.CROSSHAIR:
+            previous_pos: QPoint | None = self._crosshair_tool.cursor_position
+            previous_padding: int = self._crosshair_tool.current_strip_padding(
+                _DIRTY_RECT_PADDING
+            )
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
+                _DIRTY_RECT_PADDING
+            )
+            self._update_crosshair_display_context(position)
             self._crosshair_tool.handle_mouse_press(position)
+            new_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+            self._repaint_crosshair_preview(
+                previous_pos,
+                previous_padding,
+                previous_hud,
+                position,
+                previous_padding,
+                new_hud,
+            )
             event.accept()
             return
 
@@ -765,22 +930,23 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         if self._active_tool is ToolType.CROSSHAIR:
             previous_pos: QPoint | None = self._crosshair_tool.cursor_position
+            strip_padding: int = self._crosshair_tool.current_strip_padding(
+                _DIRTY_RECT_PADDING
+            )
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
+                _DIRTY_RECT_PADDING
+            )
+            self._update_crosshair_display_context(raw_position)
             self._crosshair_tool.handle_mouse_move(raw_position)
-            if previous_pos is not None:
-                for strip in FullscreenCrosshairTool.dirty_rects_for_point(
-                    previous_pos,
-                    self.width(),
-                    self.height(),
-                    _DIRTY_RECT_PADDING,
-                ):
-                    self.update(strip)
-            for strip in FullscreenCrosshairTool.dirty_rects_for_point(
+            new_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+            self._repaint_crosshair_preview(
+                previous_pos,
+                strip_padding,
+                previous_hud,
                 raw_position,
-                self.width(),
-                self.height(),
-                _DIRTY_RECT_PADDING,
-            ):
-                self.update(strip)
+                strip_padding,
+                new_hud,
+            )
             event.accept()
             return
 
@@ -961,7 +1127,12 @@ class ScreenDrawingOverlayWindow(QWidget):
                 painter.setPen(self._pen_ruler)
                 painter.drawLine(stroke.start_point, stroke.end_point)
             elif isinstance(stroke, FullscreenCrosshairStroke):
-                painter.setPen(self._pen_crosshair)
+                if stroke.line_width == self._pen_crosshair.width():
+                    painter.setPen(self._pen_crosshair)
+                else:
+                    scaled_pen: QPen = QPen(self._pen_crosshair)
+                    scaled_pen.setWidth(stroke.line_width)
+                    painter.setPen(scaled_pen)
                 center: QPoint = stroke.center_point
                 painter.drawLine(0, center.y(), canvas_width, center.y())
                 painter.drawLine(center.x(), 0, center.x(), canvas_height)

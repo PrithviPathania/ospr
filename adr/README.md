@@ -5,7 +5,7 @@ This directory contains Architecture Decision Records proposing upcoming feature
 | ADR | Title | Status |
 | :--- | :--- | :---: |
 | [ADR 1](0001-canvas-presets-and-slots.md) | Canvas presets, 10 quick-load slots, and file export/import | Proposed |
-| [ADR 2](0002-crosshair-ctrl-scroll-zoom.md) | Crosshair Ctrl+scroll zoom magnifier | Proposed |
+| [ADR 2](0002-crosshair-ctrl-scroll-zoom.md) | Crosshair Ctrl+scroll line zoom | Implemented |
 | [ADR 3](0003-toolbar-tool-deselection.md) | Toolbar tool deselection and standby return | Implemented |
 | [ADR 4](0004-partial-stroke-section-eraser.md) | Partial-stroke (section) radius eraser | Proposed |
 | [ADR 5](0005-settings-dialog-and-persistence.md) | Settings dialog and persistent configuration foundation | Proposed |
@@ -15,6 +15,9 @@ This directory contains Architecture Decision Records proposing upcoming feature
 | [ADR 9](0009-version-and-build-display.md) | Application version and build information display | Proposed |
 | [ADR 10](0010-cd-and-deployment.md) | Continuous delivery, packaging, and deployment pipeline | Proposed |
 | [ADR 11](0011-build-and-diagnostic-logging.md) | Build-time and runtime diagnostic logging | Proposed |
+| [ADR 12](0012-crosshair-opacity-slider-menu.md) | Crosshair opacity slider via right-click flyout menu | Proposed |
+| [ADR 13](0013-marking-visibility-toggles-and-hotkeys.md) | Non-destructive marking visibility toggles, right-click menus, eye toolbar button, and hotkeys | Proposed |
+| [ADR 14](0014-single-screen-crosshair-bounds.md) | Confine crosshairs strictly to the clicked display monitor | Proposed |
 
 ## Shared Cross-ADR Building Blocks
 
@@ -23,3 +26,5 @@ This directory contains Architecture Decision Records proposing upcoming feature
 - **Unified toolbar appearance (`_apply_appearance`):** Shared by [ADR 7](0007-dark-and-light-mode-toggle.md) (`ThemePalette`) and [ADR 8](0008-configurable-toolbar-size.md) (`ToolbarMetrics`).
 - **Settings shell (`SettingsDialog`):** Shared container from [ADR 5](0005-settings-dialog-and-persistence.md) hosting [ADR 6](0006-about-license-deployment-and-pipa.md), [ADR 7](0007-dark-and-light-mode-toggle.md), [ADR 8](0008-configurable-toolbar-size.md), [ADR 9](0009-version-and-build-display.md), and the Diagnostics toggle/export controls from [ADR 11](0011-build-and-diagnostic-logging.md).
 - **Release & surfacing contract:** [ADR 10](0010-cd-and-deployment.md) builds and verifies the bundled legal assets ([ADR 6](0006-about-license-deployment-and-pipa.md)) and build-time `ospr/_build_info.py` metadata ([ADR 9](0009-version-and-build-display.md)) surfaced inside `SettingsDialog`, and retains CI build logs defined in [ADR 11](0011-build-and-diagnostic-logging.md).
+- **Left-anchored tool right-click flyout menu (`ToolContextPopup`):** Shared by [ADR 12](0012-crosshair-opacity-slider-menu.md) (Crosshair `0`–`100%` opacity slider) and [ADR 13](0013-marking-visibility-toggles-and-hotkeys.md) (per-category Hide/Unhide checkboxes on Crosshair, Ruler, and Draw toolbar buttons), styled via [ADR 7](0007-dark-and-light-mode-toggle.md) and aligned with [ADR 8](0008-configurable-toolbar-size.md).
+- **Per-monitor display context (`_resolve_display_context`):** Extracted in [ADR 2](0002-crosshair-ctrl-scroll-zoom.md) and shared by `RulerTool`, `FullscreenCrosshairTool` HUD clamping ([ADR 2](0002-crosshair-ctrl-scroll-zoom.md)), and single-monitor crosshair confinement ([ADR 14](0014-single-screen-crosshair-bounds.md)).

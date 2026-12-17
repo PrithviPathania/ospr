@@ -11,7 +11,7 @@ OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and 
 - **Transparent Click-Through Overlay**: Covers the full virtual desktop across single or multi-monitor setups and passes mouse events straight through to underlying applications while in Standby mode.
 - **Freehand & 45°-Snapped Straight Lines (`Draw`)**: Smooth quadratic-Bezier freehand strokes, or hold `Shift` to snap straight lines to 45° increments.
 - **Axis-Aligned Physical-Pixel Ruler (`Ruler`)**: Click-drag to draw a horizontal ruler (or hold `Shift` for vertical) with dashed edge guides and a live clamped HUD displaying line length and distances to screen edges in **physical pixels** (`logical px × devicePixelRatio`).
-- **Full-Screen Crosshair (`Crosshair`)**: Passive dotted cursor guide that commits persistent horizontal and vertical alignment lines on click.
+- **Full-Screen Crosshair (`Crosshair`)**: Passive dotted cursor guide that commits persistent horizontal and vertical alignment lines on click, with **`Ctrl + Scroll`** (`1×`–`1800×`, `2 px`–`3600 px` up to full-screen coverage) line-size scaling and a live width preview badge.
 - **Radius-Based Eraser (`Eraser`)**: Click or drag to sweep away any stroke—including committed full-screen crosshairs—with segment interpolation.
 - **Command-Pattern Undo / Redo**: Reversible history for drawing, batch erasing, and Clear All.
 
@@ -75,6 +75,7 @@ OSPR listens globally for **only four configurable hotkeys** (`F1`–`F4`) on a 
 | **`F4`** | Global | Toggle **Full-Screen Crosshair** mode (press again to return to Standby) |
 | **`Shift`** *(held)* | While dragging in **Draw** | Snap straight line to the nearest **45°** angle |
 | **`Shift`** *(held)* | While dragging in **Ruler** | Switch ruler orientation from **horizontal** to **vertical** (supports mid-drag toggling) |
+| **`Ctrl + Scroll`** *(or `⌘ / Ctrl + Scroll` on macOS)* | While in **Crosshair** | Scale committed crosshair line size up/down (`1×`–`1800×`, `2 px`–`3600 px` up to full-screen coverage); resets to `1×` (`2 px`) when leaving Crosshair mode |
 
 > **Note on Undo / Redo:** By design, **Undo** and **Redo** have no keyboard shortcuts (`Ctrl+Z` / `Ctrl+Y` are intentionally unbound) and are triggered exclusively by clicking the **Undo** and **Redo** buttons on the floating toolbar. This avoids conflicting with shortcuts in underlying applications.
 
@@ -93,7 +94,7 @@ When OSPR launches, a frameless, always-on-top **Floating Toolbar** appears alon
 | <img src="ospr/assets/pointer.svg" alt="Pointer / Standby" width="20" height="20" /> | **Pointer / Standby** | Deselects any active tool and returns the overlay to click-through Standby mode. Highlighted in neutral slate whenever Standby is active. |
 | <img src="ospr/assets/draw.svg" alt="Draw" width="20" height="20" /> | **Draw** (`F1`) | Click-drag for smooth freehand drawing; hold `Shift` for 45°-snapped straight lines. |
 | <img src="ospr/assets/ruler.svg" alt="Ruler" width="20" height="20" /> | **Ruler** (`F2`) | Click-drag a horizontal ruler; hold `Shift` for vertical. Live HUD reports `Length`, `Left`/`Right` (or `Top`/`Bottom`) distances in physical pixels. |
-| <img src="ospr/assets/crosshair.svg" alt="Crosshair" width="20" height="20" /> | **Crosshair** (`F4`) | Displays a passive dotted full-screen crosshair following the cursor; click to stamp a persistent crosshair. |
+| <img src="ospr/assets/crosshair.svg" alt="Crosshair" width="20" height="20" /> | **Crosshair** (`F4`) | Displays a passive dotted full-screen crosshair following the cursor; hold `Ctrl + Scroll` to scale stamped crosshair line thickness (`2 px`–`3600 px`, up to full-screen) and click to stamp a persistent crosshair. |
 | <img src="ospr/assets/eraser.svg" alt="Eraser" width="20" height="20" /> | **Eraser** | Click or drag over any stroke (freehand, straight line, ruler, or crosshair) to erase it as a single undoable action. |
 | <img src="ospr/assets/undo.svg" alt="Undo" width="20" height="20" /> | **Undo** | Reverts the last draw, erase batch, or Clear All action. Dimmed when unavailable. |
 | <img src="ospr/assets/redo.svg" alt="Redo" width="20" height="20" /> | **Redo** | Reapplies the last undone action. Automatically cleared when any new action starts. |
@@ -103,6 +104,7 @@ When OSPR launches, a frameless, always-on-top **Floating Toolbar** appears alon
 
 ### macOS
 - **Accessibility Permission Required**: `pynput` requires macOS Accessibility permission to listen for global hotkeys (`F1`–`F4`). Grant permission under **System Settings → Privacy & Security → Accessibility** for the terminal application or Python binary running OSPR, then restart OSPR. Without this permission, global hotkeys will not trigger (toolbar buttons remain usable).
+- **Crosshair Zoom Modifier**: Both `⌘ + Scroll` (Qt's default `ControlModifier` on macOS) and physical `Ctrl + Scroll` (`MetaModifier`) scale crosshair line size.
 
 ### Linux (Wayland & X11)
 - **Wayland Is Not Supported by `pynput`**: `pynput` relies on X11 (`Xlib` / `XRecord`) for global keyboard hooks and **does not work on Wayland**. Under a Wayland session, global hotkeys (`F1`–`F4`) will not function and frameless always-on-top overlay positioning may also be restricted by the compositor. For full functionality on Linux, run OSPR in an **X11** session (or operate tools directly through the floating toolbar where supported).

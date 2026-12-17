@@ -7,6 +7,7 @@ Covers:
 - Undo/redo stack behavior
 - EraseStrokesCommand restoring erased strokes on undo
 - Clear All undo/redo behavior
+- Crosshair Ctrl+scroll line scaling, wheel accumulation, hit-testing, and HUD clamping
 """
 
 from __future__ import annotations
@@ -31,8 +32,11 @@ from ospr.models import (
 )
 from ospr.overlay.screen_drawing_overlay_window import ScreenDrawingOverlayWindow
 from ospr.tools.eraser_tool import EraserTool
+from ospr.tools.fullscreen_crosshair_tool import (
+    CROSSHAIR_ZOOM_LEVELS,
+    FullscreenCrosshairTool,
+)
 from ospr.tools.ruler_tool import RulerMeasurement, RulerTool
-
 
 # ---------------------------------------------------------------------------
 # 1. Angle-Snapping Math
@@ -541,3 +545,168 @@ class TestClearAllUndoable:
         assert history.clear_all() is None
         assert history.can_undo is False
         assert history.undo_count == 0
+
+
+# ---------------------------------------------------------------------------
+# 7. Crosshair Ctrl+Scroll Line Scaling (Headless Math & State)
+# ---------------------------------------------------------------------------
+
+
+class TestCrosshairLineZoomHeadless:
+    """Headless tests for FullscreenCrosshairTool zoom steps, widths, hit-testing, and HUD."""
+
+    def test_discrete_zoom_steps_line_widths_and_clamping(self) -> None:
+        tool = FullscreenCrosshairTool()
+        expected_widths: tuple[int, ...] = (
+            2,
+            3,
+            4,
+            6,
+            8,
+            12,
+            16,
+            24,
+            32,
+            50,
+            72,
+            100,
+            150,
+            220,
+            320,
+            480,
+            720,
+            1080,
+            1600,
+            2400,
+            3600,
+        )
+        assert tool.zoom_levels == CROSSHAIR_ZOOM_LEVELS
+        assert tool.zoom_factor == 1.0
+        assert tool.line_width == 2
+        assert tool.is_zoomed is False
+
+        # Scrolling down at 1.0x stays clamped and clears leftover delta
+        assert tool.apply_wheel_delta(-120) is False
+        assert tool.zoom_factor == 1.0
+        assert tool.line_width == 2
+        assert tool.pending_wheel_delta == 0
+
+        # Step up through all discrete zoom levels (including 50px up to 3600px full-screen)
+        seen_zooms: list[float] = [tool.zoom_factor]
+        seen_widths: list[int] = [tool.line_width]
+        for _ in range(len(CROSSHAIR_ZOOM_LEVELS) - 1):
+            assert tool.apply_wheel_delta(120) is True
+            seen_zooms.append(tool.zoom_factor)
+            seen_widths.append(tool.line_width)
+        assert tuple(seen_zooms) == CROSSHAIR_ZOOM_LEVELS
+        assert tuple(seen_widths) == expected_widths
+        assert 50 in seen_widths
+        assert tool.zoom_factor == 1800.0
+        assert tool.line_width == 3600
+        assert tool.is_zoomed is True
+
+        # Scrolling up at max clamps cleanly and clears leftover delta so reverse is immediate
+        assert tool.apply_wheel_delta(360) is False
+        assert tool.zoom_factor == 1800.0
+        assert tool.pending_wheel_delta == 0
+
+        # Immediate reverse down one step
+        assert tool.apply_wheel_delta(-120) is True
+        assert tool.zoom_factor == 1200.0
+        assert tool.line_width == 2400
+
+        # Step back down to 1.0x
+        for _ in range(len(CROSSHAIR_ZOOM_LEVELS) - 2):
+            assert tool.apply_wheel_delta(-120) is True
+        assert tool.zoom_factor == 1.0
+        assert tool.line_width == 2
+        assert tool.is_zoomed is False
+
+    def test_high_resolution_trackpad_wheel_delta_accumulation(self) -> None:
+        tool = FullscreenCrosshairTool()
+        assert tool.apply_wheel_delta(40) is False
+        assert tool.apply_wheel_delta(40) is False
+        assert tool.zoom_factor == 1.0
+        assert tool.pending_wheel_delta == 80
+
+        assert tool.apply_wheel_delta(40) is True
+        assert tool.zoom_factor == 1.5
+        assert tool.line_width == 3
+        assert tool.pending_wheel_delta == 0
+
+        # Single burst of +250 steps twice (2.0x -> 3.0x) with +10 remainder
+        assert tool.apply_wheel_delta(250) is True
+        assert tool.zoom_factor == 3.0
+        assert tool.line_width == 6
+        assert tool.pending_wheel_delta == 10
+
+        # Zero delta is a safe no-op
+        assert tool.apply_wheel_delta(0) is False
+        assert tool.zoom_factor == 3.0
+
+    def test_committed_stroke_preserves_scaled_line_width_and_hit_testing(self) -> None:
+        committed: list[FullscreenCrosshairStroke] = []
+        tool = FullscreenCrosshairTool(on_stroke_committed=committed.append)
+
+        # Default 1.0x click stamps 2px crosshair
+        tool.handle_mouse_press(QPoint(100, 100))
+        assert committed[0].line_width == 2
+
+        # Zoom to 6.0x (12px) and click -> stamps 12px crosshair while keeping zoom active
+        tool.set_zoom_index(5)
+        assert tool.line_width == 12
+        tool.handle_mouse_press(QPoint(400, 300))
+        assert committed[1].line_width == 12
+        assert tool.line_width == 12
+
+        # Thick 12px crosshair expands effective hit-test radius by (12 - 2)/2 = 5px
+        thick = committed[1]
+        assert thick.hit_test(QPoint(420, 320), 15.0) is True  # distance 20 <= 15 + 5
+        assert thick.hit_test(QPoint(421, 321), 15.0) is False
+
+        # Invalid line_width rejected
+        with pytest.raises(ValueError, match="at least 1"):
+            FullscreenCrosshairStroke(center_point=QPoint(0, 0), line_width=0)
+
+    def test_strip_padding_hud_badge_clamping_and_reset_semantics(self) -> None:
+        tool = FullscreenCrosshairTool()
+        left_monitor = QRect(-1920, 0, 1920, 1080)
+        tool.set_display_context(left_monitor)
+        tool.handle_mouse_move(QPoint(-20, 1060))
+
+        # At 1.0x, no HUD badge is rendered
+        assert tool.hud_rect().isEmpty()
+        assert tool.hud_dirty_rect().isEmpty()
+        assert FullscreenCrosshairTool.strip_padding_for_width(2) == 12
+
+        # At 12.0x (24px), strip padding expands and HUD flips inside negative monitor bounds
+        tool.set_zoom_index(7)
+        assert tool.line_width == 24
+        assert tool.format_zoom_badge() == "12×  (24px)"
+        assert tool.current_strip_padding() == 20
+
+        hud = tool.hud_rect()
+        assert not hud.isEmpty()
+        assert left_monitor.contains(hud)
+        assert hud.right() < -20
+        assert hud.bottom() < 1060
+
+        # At max 1800x (3600px full-screen), badge widens and stays clamped inside screen bounds
+        tool.set_zoom_index(len(CROSSHAIR_ZOOM_LEVELS) - 1)
+        assert tool.line_width == 3600
+        assert tool.format_zoom_badge() == "1800×  (3600px)"
+        assert tool.current_strip_padding() == 1808
+        max_hud = tool.hud_rect()
+        assert left_monitor.contains(max_hud)
+        assert max_hud.width() > hud.width()
+
+        # clear_preview hides preview while preserving zoom_factor
+        tool.clear_preview()
+        assert tool.cursor_position is None
+        assert tool.zoom_factor == 1800.0
+        assert tool.hud_rect().isEmpty()
+
+        # reset_zoom returns cleanly to 1.0x (2px)
+        tool.reset_zoom()
+        assert tool.zoom_factor == 1.0
+        assert tool.line_width == 2
