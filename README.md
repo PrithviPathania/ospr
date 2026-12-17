@@ -106,6 +106,65 @@ When OSPR launches, a frameless, always-on-top **Floating Toolbar** appears alon
 | <img src="ospr/assets/redo.svg" alt="Redo" width="20" height="20" /> | **Redo** | Reapplies the last undone action. Automatically cleared when any new action starts. |
 | <img src="ospr/assets/clear.svg" alt="Clear All" width="20" height="20" /> | **Clear All** (`F3`) | Clears all strokes on the canvas as a single undoable command. |
 
+## App Guide
+
+Every feature below is shown rendered directly with OSPR's overlay, floating toolbar, and right-click flyout popups over a synthetic calibration grid.
+
+### 1. Floating Toolbar & Click-Through Standby
+
+Drag the top handle (or toolbar background) to place the palette anywhere on screen. When **Pointer / Standby** is highlighted in slate, the canvas is completely click-through while your annotations stay visible; clicking any tool (or pressing `F1`, `F2`, or `F4`) switches into Interactive mode, and clicking the active tool again (or clicking **Pointer / Standby**) returns to Standby. **Undo** and **Redo** remain dimmed whenever their respective history stacks are empty.
+
+![OSPR Floating Toolbar overview showing Standby mode, Interactive mode with enabled Undo/Redo, and Hide All active state](docs/images/guide/01-floating-toolbar-overview.png)
+
+### 2. Freehand Pen & 45°-Snapped Straight Lines (`F1`)
+
+Select **Draw** (`F1`) and click-drag to sketch smooth quadratic-Bezier freehand strokes. Hold **`Shift`** while dragging—including mid-drag toggling—to snap crisp straight lines to the nearest 45° angle (`0°`, `±45°`, `±90°`, `±135°`, `180°`).
+
+![OSPR Draw tool demonstrating smooth red quadratic-Bezier freehand strokes alongside amber Shift-snapped 45-degree straight lines](docs/images/guide/02-draw-freehand-and-straight-lines.png)
+
+### 3. Axis-Aligned Physical-Pixel Ruler (`F2`)
+
+Select **Ruler** (`F2`) and click-drag to measure horizontal spans, or hold **`Shift`** (even mid-drag) to switch to vertical orientation. Dashed guide lines extend to the active monitor's edges while the clamped HUD reports **`Length`** and **`Left`/`Right`** (or **`Top`/`Bottom`**) distances in **physical pixels** (`logical px × devicePixelRatio`).
+
+![OSPR Axis-Aligned Ruler showing horizontal drag with Left/Right guides and Shift vertical drag with Top/Bottom guides and physical-pixel HUD pills](docs/images/guide/03-ruler-horizontal-and-vertical.png)
+
+### 4. Full-Screen Crosshair & `Ctrl + Scroll` Zoom (`F4`)
+
+Select **Crosshair** (`F4`) for a passive dotted cursor guide that stamps persistent alignment lines on left-click. Hold **`Ctrl + Scroll`** (`⌘ / Ctrl + Scroll` on macOS) to step line thickness across 21 discrete levels from **`1×` (`2 px`)** through **`25×` (`50 px`)** up to **`1800×` (`3600 px` full-screen coverage)** with a live scaled preview and clamped zoom HUD pill. Leaving Crosshair mode or returning to Standby automatically resets zoom to `1×` (`2 px`).
+
+![OSPR Full-Screen Crosshair comparing standard 1x (2 px) guide on the left with Ctrl+Scroll zoomed 25x (50 px) lines and zoom HUD badge on the right](docs/images/guide/04-crosshair-standard-and-zoom.png)
+
+### 5. Right-Click Flyout Menus & Live Crosshair Opacity
+
+Right-click **Crosshair**, **Draw**, or **Ruler** on the toolbar to open a frameless, left-anchored flyout menu (which automatically flips to the right near the left screen edge) without changing your active tool or Standby mode; press `Esc` or click outside to dismiss.
+
+- **Crosshair right-click menu**: Adjust the **`0`–`100%` Crosshair Opacity** slider (default `86%`) to dim or brighten **both already-placed crosshairs and the live cursor preview in real time** without mutating Undo/Redo history, or toggle **Hide Crosshairs (`F8`)**.
+- **Draw & Ruler right-click menus**: Toggle **Hide Pen (`F6`)** and **Hide Rulers (`F7`)** independently.
+
+![OSPR right-click flyout menus comparing 30% live crosshair opacity over the grid versus 100% opaque, alongside Crosshair, Draw, and Ruler flyout popups](docs/images/guide/05-right-click-flyout-and-opacity.png)
+
+### 6. Non-Destructive Marking Visibility Toggles (`F5`–`F8`)
+
+Temporarily declutter your screen without losing any annotations or history:
+
+- **Selective category hiding (`F6` / `F7` / `F8` or right-click checkboxes)**: Hide **Pen**, **Rulers**, or **Crosshairs** individually while keeping other categories visible.
+- **Hide All Markings (`F5` or toolbar Eye button)**: Switches between the open-eye and purple closed-eye icons to hide every marking at once while preserving your active tool, individual category flags, and Undo/Redo stacks. While Hide All is active, right-click menus display a muted *"All markings hidden (F5)"* note.
+- **Smart safety**: The Eraser skips hidden strokes so you never delete invisible markings by accident, and committing a new stroke in a hidden category automatically unhides that category (and Hide All) so your new stroke is immediately visible.
+
+![OSPR non-destructive visibility toggles progression: All Markings Visible, Selective Hide (F8) hiding crosshairs only, and Hide All (F5) with purple closed-eye button and preserved Undo history](docs/images/guide/06-visibility-toggles-hide-all-and-selective.png)
+
+### 7. Multi-Monitor Single-Screen Crosshair Bounds
+
+On multi-monitor setups, passive crosshair previews, stamped crosshairs (from `2 px` standard lines up to `3600 px` full-screen bands), and Eraser hit-testing are strictly confined to the display where the crosshair was placed—leaving adjacent monitors completely untouched with zero pixel bleed across monitor seams.
+
+![OSPR dual-monitor synthetic grid showing 2 px, 50 px, and 3600 px crosshairs stamped on Monitor 1 clipped cleanly at the Monitor 1 / Monitor 2 seam with zero bleed](docs/images/guide/07-single-screen-crosshair-bounds.png)
+
+### 8. Radius-Based Eraser & Undo / Redo History (`F3`)
+
+Select **Eraser** to display a dashed red `18 px` hit-radius ring around the pointer. Click or drag across any visible stroke—freehand curves, straight lines, rulers, or crosshairs on the active monitor—to sweep them away as a **single undoable batch**. Click **Undo** or **Redo** on the toolbar (intentionally button-only so `Ctrl+Z`/`Ctrl+Y` stay free for underlying apps), or press **`F3`** / **Clear All** to clear the canvas as one reversible command.
+
+![OSPR Eraser workflow showing the 18 px dashed red cursor ring sweeping across mixed strokes on the left and the cleanly erased canvas ready for single-click Undo on the right](docs/images/guide/08-eraser-and-undo-redo.png)
+
 ## Platform Caveats
 
 ### macOS
