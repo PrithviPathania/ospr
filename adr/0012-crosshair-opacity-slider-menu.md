@@ -58,7 +58,7 @@ We will add a **right-click crosshair opacity flyout menu** anchored to the left
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 
