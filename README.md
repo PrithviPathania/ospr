@@ -76,27 +76,27 @@ OSPR listens globally for **only four configurable hotkeys** (`F1`–`F4`) on a 
 | **`Shift`** *(held)* | While dragging in **Draw** | Snap straight line to the nearest **45°** angle |
 | **`Shift`** *(held)* | While dragging in **Ruler** | Switch ruler orientation from **horizontal** to **vertical** (supports mid-drag toggling) |
 
-> **Note on Undo / Redo:** By design, **Undo** and **Redo** have no keyboard shortcuts (`Ctrl+Z` / `Ctrl+Y` are intentionally unbound) and are triggered exclusively by clicking the Undo (`↶`) and Redo (`↷`) buttons on the floating toolbar. This avoids conflicting with shortcuts in underlying applications.
+> **Note on Undo / Redo:** By design, **Undo** and **Redo** have no keyboard shortcuts (`Ctrl+Z` / `Ctrl+Y` are intentionally unbound) and are triggered exclusively by clicking the **Undo** and **Redo** buttons on the floating toolbar. This avoids conflicting with shortcuts in underlying applications.
 
 ## Toolbar Usage
 
 When OSPR launches, a frameless, always-on-top **Floating Toolbar** appears along the right edge of your primary screen.
 
-- **Move the toolbar**: Click and drag anywhere on the toolbar background or top `⋮⋮` drag handle.
+- **Move the toolbar**: Click and drag anywhere on the toolbar background or top drag handle.
 - **Standby vs. Interactive mode**:
   - When **no tool button is checked**, the overlay is in **Standby** mode and completely click-through so you can interact normally with other windows while annotations remain visible.
   - Clicking any tool button (or pressing `F1`, `F2`, or `F4`) activates that tool and switches the overlay into **Interactive** mode. Tool buttons are mutually exclusive; clicking the active tool button again returns the overlay to Standby.
 
 | Button | Tool / Action | Description |
 | :---: | :--- | :--- |
-| `⋮⋮` | Drag Handle | Drag to reposition the floating toolbar anywhere on screen. |
-| `✎` | **Draw** (`F1`) | Click-drag for smooth freehand drawing; hold `Shift` for 45°-snapped straight lines. |
-| `📏` | **Ruler** (`F2`) | Click-drag a horizontal ruler; hold `Shift` for vertical. Live HUD reports `Length`, `Left`/`Right` (or `Top`/`Bottom`) distances in physical pixels. |
-| `✛` | **Crosshair** (`F4`) | Displays a passive dotted full-screen crosshair following the cursor; click to stamp a persistent crosshair. |
-| `⌫` | **Eraser** | Click or drag over any stroke (freehand, straight line, ruler, or crosshair) to erase it as a single undoable action. |
-| `↶` | **Undo** | Reverts the last draw, erase batch, or Clear All action. Dimmed when unavailable. |
-| `↷` | **Redo** | Reapplies the last undone action. Automatically cleared when any new action starts. |
-| `🗑` | **Clear All** (`F3`) | Clears all strokes on the canvas as a single undoable command. |
+| <img src="ospr/assets/dotsDragHandle.svg" alt="Drag Handle" width="20" height="20" /> | Drag Handle | Drag to reposition the floating toolbar anywhere on screen. |
+| <img src="ospr/assets/draw.svg" alt="Draw" width="20" height="20" /> | **Draw** (`F1`) | Click-drag for smooth freehand drawing; hold `Shift` for 45°-snapped straight lines. |
+| <img src="ospr/assets/ruler.svg" alt="Ruler" width="20" height="20" /> | **Ruler** (`F2`) | Click-drag a horizontal ruler; hold `Shift` for vertical. Live HUD reports `Length`, `Left`/`Right` (or `Top`/`Bottom`) distances in physical pixels. |
+| <img src="ospr/assets/crosshair.svg" alt="Crosshair" width="20" height="20" /> | **Crosshair** (`F4`) | Displays a passive dotted full-screen crosshair following the cursor; click to stamp a persistent crosshair. |
+| <img src="ospr/assets/eraser.svg" alt="Eraser" width="20" height="20" /> | **Eraser** | Click or drag over any stroke (freehand, straight line, ruler, or crosshair) to erase it as a single undoable action. |
+| <img src="ospr/assets/undo.svg" alt="Undo" width="20" height="20" /> | **Undo** | Reverts the last draw, erase batch, or Clear All action. Dimmed when unavailable. |
+| <img src="ospr/assets/redo.svg" alt="Redo" width="20" height="20" /> | **Redo** | Reapplies the last undone action. Automatically cleared when any new action starts. |
+| <img src="ospr/assets/clear.svg" alt="Clear All" width="20" height="20" /> | **Clear All** (`F3`) | Clears all strokes on the canvas as a single undoable command. |
 
 ## Platform Caveats
 
