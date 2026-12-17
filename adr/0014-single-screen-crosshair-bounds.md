@@ -60,7 +60,7 @@ We will confine every placed crosshair (and active crosshair hover preview) stri
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 
