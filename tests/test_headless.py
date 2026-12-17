@@ -7,7 +7,7 @@ Covers:
 - Undo/redo stack behavior
 - EraseStrokesCommand restoring erased strokes on undo
 - Clear All undo/redo behavior
-- Crosshair zoom magnifier steps, wheel accumulation, offset clamping, and patch geometry
+- Crosshair Ctrl+scroll line scaling, wheel accumulation, hit-testing, and HUD clamping
 """
 
 from __future__ import annotations
@@ -31,9 +31,11 @@ from ospr.models import (
     StraightLineStroke,
 )
 from ospr.overlay.screen_drawing_overlay_window import ScreenDrawingOverlayWindow
-from ospr.tools.crosshair_magnifier import ZOOM_LEVELS, CrosshairMagnifier
 from ospr.tools.eraser_tool import EraserTool
-from ospr.tools.fullscreen_crosshair_tool import FullscreenCrosshairTool
+from ospr.tools.fullscreen_crosshair_tool import (
+    CROSSHAIR_ZOOM_LEVELS,
+    FullscreenCrosshairTool,
+)
 from ospr.tools.ruler_tool import RulerMeasurement, RulerTool
 
 # ---------------------------------------------------------------------------
@@ -546,164 +548,132 @@ class TestClearAllUndoable:
 
 
 # ---------------------------------------------------------------------------
-# 7. Crosshair Zoom Magnifier (Headless Math & State)
+# 7. Crosshair Ctrl+Scroll Line Scaling (Headless Math & State)
 # ---------------------------------------------------------------------------
 
 
-class TestCrosshairMagnifierHeadless:
-    """Headless tests for CrosshairMagnifier zoom steps, wheel deltas, and geometry."""
+class TestCrosshairLineZoomHeadless:
+    """Headless tests for FullscreenCrosshairTool zoom steps, widths, hit-testing, and HUD."""
 
-    def test_discrete_zoom_steps_and_clamping_at_boundaries(self) -> None:
-        mag = CrosshairMagnifier()
-        assert mag.zoom_levels == (1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0)
-        assert mag.zoom_factor == 1.0
-        assert mag.is_active is False
+    def test_discrete_zoom_steps_line_widths_and_clamping(self) -> None:
+        tool = FullscreenCrosshairTool()
+        assert tool.zoom_levels == (1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0)
+        assert tool.zoom_factor == 1.0
+        assert tool.line_width == 2
+        assert tool.is_zoomed is False
 
-        # Scrolling down at 1.0x stays clamped at 1.0x and clears leftover delta
-        assert mag.apply_wheel_delta(-120) is False
-        assert mag.zoom_factor == 1.0
-        assert mag.pending_wheel_delta == 0
+        # Scrolling down at 1.0x stays clamped and clears leftover delta
+        assert tool.apply_wheel_delta(-120) is False
+        assert tool.zoom_factor == 1.0
+        assert tool.line_width == 2
+        assert tool.pending_wheel_delta == 0
 
-        # Step up through every discrete magnification level
-        seen: list[float] = [mag.zoom_factor]
-        for _ in range(len(ZOOM_LEVELS) - 1):
-            assert mag.apply_wheel_delta(120) is True
-            seen.append(mag.zoom_factor)
-        assert tuple(seen) == ZOOM_LEVELS
-        assert mag.zoom_factor == 16.0
-        assert mag.is_active is True
+        # Step up through all discrete zoom levels
+        seen_zooms: list[float] = [tool.zoom_factor]
+        seen_widths: list[int] = [tool.line_width]
+        for _ in range(len(CROSSHAIR_ZOOM_LEVELS) - 1):
+            assert tool.apply_wheel_delta(120) is True
+            seen_zooms.append(tool.zoom_factor)
+            seen_widths.append(tool.line_width)
+        assert tuple(seen_zooms) == CROSSHAIR_ZOOM_LEVELS
+        assert tuple(seen_widths) == (2, 3, 4, 6, 8, 12, 16, 24)
+        assert tool.zoom_factor == 12.0
+        assert tool.line_width == 24
+        assert tool.is_zoomed is True
 
-        # Scrolling up at 16.0x clamps cleanly and clears leftover delta so reverse is immediate
-        assert mag.apply_wheel_delta(360) is False
-        assert mag.zoom_factor == 16.0
-        assert mag.pending_wheel_delta == 0
+        # Scrolling up at max clamps cleanly and clears leftover delta so reverse is immediate
+        assert tool.apply_wheel_delta(360) is False
+        assert tool.zoom_factor == 12.0
+        assert tool.pending_wheel_delta == 0
 
         # Immediate reverse down one step
-        assert mag.apply_wheel_delta(-120) is True
-        assert mag.zoom_factor == 12.0
+        assert tool.apply_wheel_delta(-120) is True
+        assert tool.zoom_factor == 8.0
+        assert tool.line_width == 16
 
-        # Step all the way back down to 1.0x
-        for _ in range(len(ZOOM_LEVELS) - 2):
-            assert mag.apply_wheel_delta(-120) is True
-        assert mag.zoom_factor == 1.0
-        assert mag.is_active is False
+        # Step back down to 1.0x
+        for _ in range(len(CROSSHAIR_ZOOM_LEVELS) - 2):
+            assert tool.apply_wheel_delta(-120) is True
+        assert tool.zoom_factor == 1.0
+        assert tool.line_width == 2
+        assert tool.is_zoomed is False
 
     def test_high_resolution_trackpad_wheel_delta_accumulation(self) -> None:
-        mag = CrosshairMagnifier()
-        # 40 + 40 = 80 (< 120): no step yet
-        assert mag.apply_wheel_delta(40) is False
-        assert mag.apply_wheel_delta(40) is False
-        assert mag.zoom_factor == 1.0
-        assert mag.pending_wheel_delta == 80
+        tool = FullscreenCrosshairTool()
+        assert tool.apply_wheel_delta(40) is False
+        assert tool.apply_wheel_delta(40) is False
+        assert tool.zoom_factor == 1.0
+        assert tool.pending_wheel_delta == 80
 
-        # +40 reaches 120 -> steps to 2.0x with 0 remainder
-        assert mag.apply_wheel_delta(40) is True
-        assert mag.zoom_factor == 2.0
-        assert mag.pending_wheel_delta == 0
+        assert tool.apply_wheel_delta(40) is True
+        assert tool.zoom_factor == 1.5
+        assert tool.line_width == 3
+        assert tool.pending_wheel_delta == 0
 
-        # Single burst of +250 steps twice (3.0x -> 4.0x) with +10 remainder
-        assert mag.apply_wheel_delta(250) is True
-        assert mag.zoom_factor == 4.0
-        assert mag.pending_wheel_delta == 10
+        # Single burst of +250 steps twice (2.0x -> 3.0x) with +10 remainder
+        assert tool.apply_wheel_delta(250) is True
+        assert tool.zoom_factor == 3.0
+        assert tool.line_width == 6
+        assert tool.pending_wheel_delta == 10
 
         # Zero delta is a safe no-op
-        assert mag.apply_wheel_delta(0) is False
-        assert mag.zoom_factor == 4.0
+        assert tool.apply_wheel_delta(0) is False
+        assert tool.zoom_factor == 3.0
 
-    @pytest.mark.parametrize(
-        ("zoom_index", "expected_zoom", "expected_source_size", "expected_offset"),
-        [
-            (1, 2.0, 81, 53),
-            (2, 3.0, 55, 40),
-            (3, 4.0, 41, 33),
-            (4, 6.0, 27, 26),
-            (5, 8.0, 21, 24),
-            (6, 12.0, 15, 24),
-            (7, 16.0, 11, 24),
-        ],
-    )
-    def test_odd_source_patch_and_zero_overlap_clearance(
-        self,
-        zoom_index: int,
-        expected_zoom: float,
-        expected_source_size: int,
-        expected_offset: int,
-    ) -> None:
-        mag = CrosshairMagnifier(loupe_size=160)
-        mag.set_zoom_index(zoom_index)
-        assert mag.zoom_factor == expected_zoom
-        assert mag.source_patch_size() == expected_source_size
-        assert mag.source_patch_size() % 2 == 1
-        assert mag.clearance_offset() == expected_offset
+    def test_committed_stroke_preserves_scaled_line_width_and_hit_testing(self) -> None:
+        committed: list[FullscreenCrosshairStroke] = []
+        tool = FullscreenCrosshairTool(on_stroke_committed=committed.append)
 
-        screen = QRect(0, 0, 1920, 1080)
-        # Verify zero overlap between loupe frame and source patch in all 4 quadrants
-        for cursor in (
-            QPoint(500, 400),  # bottom-right
-            QPoint(1880, 400),  # flips left
-            QPoint(500, 1050),  # flips up
-            QPoint(1880, 1050),  # flips left & up
-        ):
-            patch = mag.compute_patch_geometry(cursor, screen)
-            layout = mag.compute_layout(cursor, screen)
-            assert not layout.frame_rect.intersects(patch.requested_local_rect)
-            assert screen.contains(layout.frame_rect)
-            assert layout.center_pixel_rect.width() == int(expected_zoom)
-            assert layout.center_pixel_rect.height() == int(expected_zoom)
+        # Default 1.0x click stamps 2px crosshair
+        tool.handle_mouse_press(QPoint(100, 100))
+        assert committed[0].line_width == 2
 
-    def test_negative_multi_monitor_patch_clamping_and_quadrant_flip(self) -> None:
-        mag = CrosshairMagnifier(loupe_size=160)
-        mag.set_zoom_index(5)  # 8.0x -> source_size=21, half=10
-        left_monitor = QRect(-1920, 0, 1920, 1080)
+        # Zoom to 6.0x (12px) and click -> stamps 12px crosshair while keeping zoom active
+        tool.set_zoom_index(5)
+        assert tool.line_width == 12
+        tool.handle_mouse_press(QPoint(400, 300))
+        assert committed[1].line_width == 12
+        assert tool.line_width == 12
 
-        # Cursor near top-left corner of negative-offset monitor
-        corner_cursor = QPoint(-1918, 2)
-        patch = mag.compute_patch_geometry(corner_cursor, left_monitor)
-        assert patch.requested_local_rect == QRect(-1928, -8, 21, 21)
-        assert patch.clamped_local_rect == QRect(-1920, 0, 13, 13)
-        assert patch.capture_screen_rect == QRect(0, 0, 13, 13)
+        # Thick 12px crosshair expands effective hit-test radius by (12 - 2)/2 = 5px
+        thick = committed[1]
+        assert thick.hit_test(QPoint(420, 320), 15.0) is True  # distance 20 <= 15 + 5
+        assert thick.hit_test(QPoint(421, 321), 15.0) is False
 
-        layout = mag.compute_layout(corner_cursor, left_monitor)
-        assert left_monitor.contains(layout.frame_rect)
-        assert layout.frame_rect.left() > corner_cursor.x()
-        assert layout.frame_rect.top() > corner_cursor.y()
-        assert not layout.frame_rect.intersects(patch.requested_local_rect)
+        # Invalid line_width rejected
+        with pytest.raises(ValueError, match="at least 1"):
+            FullscreenCrosshairStroke(center_point=QPoint(0, 0), line_width=0)
 
-        # Cursor near bottom-right corner of negative-offset monitor (right edge is x=0)
-        br_cursor = QPoint(-20, 1060)
-        br_layout = mag.compute_layout(br_cursor, left_monitor)
-        assert left_monitor.contains(br_layout.frame_rect)
-        assert br_layout.frame_rect.right() < br_cursor.x()
-        assert br_layout.frame_rect.bottom() < br_cursor.y()
-
-    def test_badge_formatting_physical_pixels_and_reset_semantics(self) -> None:
+    def test_strip_padding_hud_badge_clamping_and_reset_semantics(self) -> None:
         tool = FullscreenCrosshairTool()
-        tool.set_display_context(QRect(1920, 0, 1280, 720), device_pixel_ratio=1.5)
-        tool.handle_mouse_move(QPoint(2120, 100))
-        tool.magnifier.set_zoom_index(5)  # 8.0x
+        left_monitor = QRect(-1920, 0, 1920, 1080)
+        tool.set_display_context(left_monitor)
+        tool.handle_mouse_move(QPoint(-20, 1060))
 
-        badge = tool.magnifier.format_badge_text(
-            QPoint(2120, 100),
-            tool.screen_bounds,
-            tool.device_pixel_ratio,
-        )
-        assert badge == "8×  (300, 150)"
-        assert not tool.loupe_rect().isEmpty()
-        assert not tool.loupe_dirty_rect().isEmpty()
+        # At 1.0x, no HUD badge is rendered
+        assert tool.hud_rect().isEmpty()
+        assert tool.hud_dirty_rect().isEmpty()
+        assert FullscreenCrosshairTool.strip_padding_for_width(2) == 12
 
-        # Null capture marks graceful fallback without requiring QApplication
-        patch = tool.magnifier.compute_patch_geometry(QPoint(2120, 100), tool.screen_bounds)
-        tool.magnifier.set_captured_pixmap(None, patch)
-        assert tool.magnifier.capture_failed is True
+        # At 12.0x (24px), strip padding expands and HUD flips inside negative monitor bounds
+        tool.set_zoom_index(7)
+        assert tool.line_width == 24
+        assert tool.format_zoom_badge() == "12×  (24px)"
+        assert tool.current_strip_padding() == 20
 
-        # clear_preview hides preview & discards capture state while preserving zoom_factor
+        hud = tool.hud_rect()
+        assert not hud.isEmpty()
+        assert left_monitor.contains(hud)
+        assert hud.right() < -20
+        assert hud.bottom() < 1060
+
+        # clear_preview hides preview while preserving zoom_factor
         tool.clear_preview()
         assert tool.cursor_position is None
-        assert tool.zoom_factor == 8.0
-        assert tool.magnifier.capture_failed is False
-        assert tool.loupe_rect().isEmpty()
+        assert tool.zoom_factor == 12.0
+        assert tool.hud_rect().isEmpty()
 
-        # reset_zoom returns to 1.0x
+        # reset_zoom returns cleanly to 1.0x (2px)
         tool.reset_zoom()
         assert tool.zoom_factor == 1.0
-        assert tool.magnifier.is_active is False
+        assert tool.line_width == 2

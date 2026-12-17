@@ -5,25 +5,21 @@ from __future__ import annotations
 import ctypes
 import math
 import sys
-import time
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from ctypes import wintypes
 from dataclasses import dataclass
 from enum import Enum
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import (
-    QCloseEvent,
     QColor,
     QCursor,
-    QHideEvent,
     QKeyEvent,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
     QPen,
-    QPixmap,
     QScreen,
     QShowEvent,
     QWheelEvent,
@@ -37,13 +33,12 @@ from ospr.models.freehand_stroke import FreehandStroke
 from ospr.models.fullscreen_crosshair_stroke import FullscreenCrosshairStroke
 from ospr.models.straight_line_stroke import StraightLineStroke
 from ospr.models.stroke import Stroke
-from ospr.tools.crosshair_magnifier import (
-    DEFAULT_WHEEL_DELTA_PER_STEP,
-    MagnifierPatchGeometry,
-)
 from ospr.tools.drawing_tool import ToolType
 from ospr.tools.eraser_tool import EraserTool
-from ospr.tools.fullscreen_crosshair_tool import FullscreenCrosshairTool
+from ospr.tools.fullscreen_crosshair_tool import (
+    DEFAULT_WHEEL_DELTA_PER_STEP,
+    FullscreenCrosshairTool,
+)
 from ospr.tools.ruler_tool import RulerTool
 
 _GWL_EXSTYLE: int = -20
@@ -57,9 +52,6 @@ _SWP_FRAMECHANGED: int = 0x0020
 
 _DIRTY_RECT_PADDING: int = 12
 _ERASER_SEARCH_RADIUS: float = 18.0
-_MAGNIFIER_CAPTURE_INTERVAL_SECONDS: float = 0.016
-
-ScreenCaptureFunc = Callable[[QScreen | None, int, int, int, int], QPixmap]
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,19 +61,6 @@ class DisplayContext:
     screen: QScreen | None
     screen_bounds: QRect
     device_pixel_ratio: float
-
-
-def _default_screen_capture(
-    screen: QScreen | None,
-    x: int,
-    y: int,
-    width: int,
-    height: int,
-) -> QPixmap:
-    """Capture a small screen-local logical patch via Qt's QScreen.grabWindow."""
-    if screen is None or width <= 0 or height <= 0:
-        return QPixmap()
-    return screen.grabWindow(0, x, y, width, height)
 
 
 class OverlayMode(Enum):
@@ -175,9 +154,6 @@ class ScreenDrawingOverlayWindow(QWidget):
         *,
         history_manager: UndoRedoHistory | None = None,
         eraser_radius: float = _ERASER_SEARCH_RADIUS,
-        screen_capture: ScreenCaptureFunc | None = None,
-        monotonic_clock: Callable[[], float] | None = None,
-        magnifier_capture_interval: float = _MAGNIFIER_CAPTURE_INTERVAL_SECONDS,
     ) -> None:
         """Initialize the full-virtual-desktop transparent overlay window in STANDBY mode.
 
@@ -186,10 +162,6 @@ class ScreenDrawingOverlayWindow(QWidget):
             parent_widget: Optional parent widget.
             history_manager: Backwards-compatible keyword alias for ``history``.
             eraser_radius: Radius in logical pixels used by EraserTool.
-            screen_capture: Optional injectable screen-capture callable for the crosshair
-                magnifier (defaults to ``QScreen.grabWindow``).
-            monotonic_clock: Optional monotonic clock callable used for capture throttling.
-            magnifier_capture_interval: Minimum seconds between live magnifier captures.
         """
         super().__init__(parent_widget)
 
@@ -210,22 +182,6 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         self._active_freehand_points: list[QPoint] = []
         self._active_freehand_path: QPainterPath = QPainterPath()
-
-        self._screen_capture: ScreenCaptureFunc = (
-            screen_capture if screen_capture is not None else _default_screen_capture
-        )
-        self._monotonic_clock: Callable[[], float] = (
-            monotonic_clock if monotonic_clock is not None else time.monotonic
-        )
-        self._magnifier_capture_interval: float = max(
-            0.0, float(magnifier_capture_interval)
-        )
-        self._last_magnifier_capture_time: float = -math.inf
-        self._magnifier_refresh_timer: QTimer = QTimer(self)
-        self._magnifier_refresh_timer.setSingleShot(True)
-        self._magnifier_refresh_timer.timeout.connect(
-            self._on_magnifier_trailing_refresh
-        )
 
         # Concrete interactive tools
         self._ruler_tool: RulerTool = RulerTool(
@@ -357,12 +313,6 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._configure_virtual_desktop_geometry()
         self.update()
 
-    def set_screen_capture(self, screen_capture: ScreenCaptureFunc | None) -> None:
-        """Replace the screen-capture callable (pass None to restore QScreen.grabWindow)."""
-        self._screen_capture = (
-            screen_capture if screen_capture is not None else _default_screen_capture
-        )
-
     def _resolve_display_context(self, reference_point: QPoint) -> DisplayContext:
         """Resolve active QScreen, overlay-local screen bounds, and HiDPI devicePixelRatio."""
         global_point: QPoint = self.mapToGlobal(reference_point)
@@ -409,106 +359,24 @@ class ScreenDrawingOverlayWindow(QWidget):
         self,
         reference_point: QPoint,
     ) -> DisplayContext:
-        """Resolve per-monitor bounds and HiDPI DPR for FullscreenCrosshairTool."""
+        """Resolve per-monitor bounds for FullscreenCrosshairTool's zoom badge HUD."""
         context: DisplayContext = self._resolve_display_context(reference_point)
         self._crosshair_tool.set_display_context(
-            screen_bounds=context.screen_bounds,
-            device_pixel_ratio=context.device_pixel_ratio,
+            context.screen_bounds,
+            context.device_pixel_ratio,
         )
         return context
-
-    def _capture_magnifier_patch(
-        self,
-        position: QPoint,
-        context: DisplayContext,
-    ) -> None:
-        """Capture the tiny underlying patch around ``position`` strictly in volatile RAM."""
-        magnifier = self._crosshair_tool.magnifier
-        if not magnifier.is_active:
-            magnifier.clear_capture()
-            return
-
-        patch: MagnifierPatchGeometry = magnifier.compute_patch_geometry(
-            position,
-            context.screen_bounds,
-        )
-        capture_rect: QRect = patch.capture_screen_rect
-        if capture_rect.isEmpty():
-            magnifier.clear_capture()
-            return
-
-        captured: QPixmap = self._screen_capture(
-            context.screen,
-            capture_rect.x(),
-            capture_rect.y(),
-            capture_rect.width(),
-            capture_rect.height(),
-        )
-        magnifier.set_captured_pixmap(captured, patch)
-
-    def _refresh_magnifier_capture(
-        self,
-        position: QPoint,
-        *,
-        force: bool = False,
-    ) -> None:
-        """Refresh the magnifier capture with rate limiting and trailing settle update."""
-        context: DisplayContext = self._update_crosshair_display_context(position)
-        if (
-            self._mode is not OverlayMode.INTERACTIVE
-            or self._active_tool is not ToolType.CROSSHAIR
-            or not self._crosshair_tool.magnifier.is_active
-        ):
-            self._magnifier_refresh_timer.stop()
-            return
-
-        now: float = self._monotonic_clock()
-        elapsed: float = now - self._last_magnifier_capture_time
-        if (
-            force
-            or self._magnifier_capture_interval <= 0.0
-            or elapsed >= self._magnifier_capture_interval
-        ):
-            self._magnifier_refresh_timer.stop()
-            self._capture_magnifier_patch(position, context)
-            self._last_magnifier_capture_time = now
-            return
-
-        remaining_ms: int = max(
-            1,
-            math.ceil((self._magnifier_capture_interval - elapsed) * 1000.0),
-        )
-        if not self._magnifier_refresh_timer.isActive():
-            self._magnifier_refresh_timer.start(remaining_ms)
-
-    def _on_magnifier_trailing_refresh(self) -> None:
-        """Execute trailing capture refresh once pointer movement settles."""
-        if (
-            self._mode is not OverlayMode.INTERACTIVE
-            or self._active_tool is not ToolType.CROSSHAIR
-            or not self._crosshair_tool.magnifier.is_active
-        ):
-            return
-
-        cursor_pos: QPoint | None = self._crosshair_tool.cursor_position
-        if cursor_pos is None:
-            return
-
-        previous_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(
-            _DIRTY_RECT_PADDING
-        )
-        self._refresh_magnifier_capture(cursor_pos, force=True)
-        new_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(_DIRTY_RECT_PADDING)
-        self._repaint_crosshair_preview(None, previous_loupe, None, new_loupe)
 
     def _repaint_crosshair_preview(
         self,
         previous_pos: QPoint | None,
-        previous_loupe: QRect,
+        previous_padding: int,
+        previous_hud: QRect,
         new_pos: QPoint | None,
-        new_loupe: QRect,
+        new_padding: int,
+        new_hud: QRect,
     ) -> None:
-        """Invalidate previous and current crosshair strips alongside loupe dirty rects."""
+        """Invalidate previous and current crosshair strips alongside zoom HUD bounds."""
         canvas_width: int = self.width()
         canvas_height: int = self.height()
 
@@ -517,7 +385,7 @@ class ScreenDrawingOverlayWindow(QWidget):
                 previous_pos,
                 canvas_width,
                 canvas_height,
-                _DIRTY_RECT_PADDING,
+                previous_padding,
             ):
                 self.update(strip)
 
@@ -526,19 +394,17 @@ class ScreenDrawingOverlayWindow(QWidget):
                 new_pos,
                 canvas_width,
                 canvas_height,
-                _DIRTY_RECT_PADDING,
+                new_padding,
             ):
                 self.update(strip)
 
-        loupe_dirty: QRect = QRect()
-        if not previous_loupe.isEmpty():
-            loupe_dirty = previous_loupe
-        if not new_loupe.isEmpty():
-            loupe_dirty = (
-                new_loupe if loupe_dirty.isEmpty() else loupe_dirty.united(new_loupe)
-            )
-        if not loupe_dirty.isEmpty():
-            self.update(loupe_dirty)
+        hud_dirty: QRect = QRect()
+        if not previous_hud.isEmpty():
+            hud_dirty = previous_hud
+        if not new_hud.isEmpty():
+            hud_dirty = new_hud if hud_dirty.isEmpty() else hud_dirty.united(new_hud)
+        if not hud_dirty.isEmpty():
+            self.update(hud_dirty)
 
     @staticmethod
     def _is_crosshair_zoom_modifier(modifiers: Qt.KeyboardModifier) -> bool:
@@ -554,18 +420,6 @@ class ScreenDrawingOverlayWindow(QWidget):
         super().showEvent(event)
         self._apply_click_through_state(self._mode is OverlayMode.STANDBY)
 
-    def hideEvent(self, event: QHideEvent) -> None:
-        """Immediately discard any transient magnifier capture when the overlay hides."""
-        self._magnifier_refresh_timer.stop()
-        self._crosshair_tool.magnifier.clear_capture()
-        super().hideEvent(event)
-
-    def closeEvent(self, event: QCloseEvent) -> None:
-        """Immediately discard any transient magnifier capture when the overlay closes."""
-        self._magnifier_refresh_timer.stop()
-        self._crosshair_tool.reset_zoom()
-        super().closeEvent(event)
-
     def set_mode(self, mode: OverlayMode) -> None:
         """Switch the overlay between STANDBY (click-through) and INTERACTIVE (captures mouse).
 
@@ -578,16 +432,15 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._mode = mode
         is_standby: bool = mode is OverlayMode.STANDBY
         if is_standby:
-            self._magnifier_refresh_timer.stop()
-            previous_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
                 _DIRTY_RECT_PADDING
             )
             self._cancel_active_gesture()
             self._crosshair_tool.reset_zoom()
             self._crosshair_tool.clear_preview()
             self._eraser_tool.clear_preview()
-            if not previous_loupe.isEmpty():
-                self.update(previous_loupe)
+            if not previous_hud.isEmpty():
+                self.update(previous_hud)
 
         self._apply_click_through_state(is_standby)
         self.mode_changed.emit(self._mode)
@@ -611,10 +464,7 @@ class ScreenDrawingOverlayWindow(QWidget):
             tool: The selected ToolType, or None to enter STANDBY mode.
         """
         previous_tool: ToolType | None = self._active_tool
-        previous_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(
-            _DIRTY_RECT_PADDING
-        )
-        self._magnifier_refresh_timer.stop()
+        previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
         self._cancel_active_gesture()
         if tool is not ToolType.CROSSHAIR:
             self._crosshair_tool.reset_zoom()
@@ -633,13 +483,11 @@ class ScreenDrawingOverlayWindow(QWidget):
                 if tool is ToolType.CROSSHAIR:
                     self._update_crosshair_display_context(local_cursor)
                     self._crosshair_tool.handle_mouse_move(local_cursor)
-                    if self._crosshair_tool.magnifier.is_active:
-                        self._refresh_magnifier_capture(local_cursor, force=True)
                 elif tool is ToolType.ERASER:
                     self._eraser_tool.handle_mouse_move(local_cursor)
 
-        if not previous_loupe.isEmpty():
-            self.update(previous_loupe)
+        if not previous_hud.isEmpty():
+            self.update(previous_hud)
 
         if previous_tool in (ToolType.CROSSHAIR, ToolType.ERASER) or tool in (
             ToolType.CROSSHAIR,
@@ -756,12 +604,16 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         for stroke in strokes:
             if isinstance(stroke, FullscreenCrosshairStroke):
+                strip_padding: int = FullscreenCrosshairTool.strip_padding_for_width(
+                    stroke.line_width,
+                    _DIRTY_RECT_PADDING,
+                )
                 horizontal_strip, vertical_strip = (
                     FullscreenCrosshairTool.dirty_rects_for_point(
                         stroke.center_point,
                         canvas_width,
                         canvas_height,
-                        _DIRTY_RECT_PADDING,
+                        strip_padding,
                     )
                 )
                 self.update(horizontal_strip)
@@ -882,7 +734,7 @@ class ScreenDrawingOverlayWindow(QWidget):
         super().keyReleaseEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        """Step crosshair magnification via Ctrl+Scroll exclusively in interactive Crosshair mode."""
+        """Scale crosshair line size via Ctrl+Scroll exclusively in interactive Crosshair mode."""
         if (
             self._mode is not OverlayMode.INTERACTIVE
             or self._active_tool is not ToolType.CROSSHAIR
@@ -894,46 +746,52 @@ class ScreenDrawingOverlayWindow(QWidget):
         position: QPoint = event.position().toPoint()
         self._raw_cursor_position = position
         previous_pos: QPoint | None = self._crosshair_tool.cursor_position
-        previous_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(
+        previous_padding: int = self._crosshair_tool.current_strip_padding(
             _DIRTY_RECT_PADDING
         )
+        previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
 
+        self._update_crosshair_display_context(position)
         self._crosshair_tool.handle_mouse_move(position)
         step_delta: int = int(
             getattr(QWheelEvent, "DefaultDeltasPerStep", DEFAULT_WHEEL_DELTA_PER_STEP)
         )
-        zoom_changed: bool = self._crosshair_tool.magnifier.apply_wheel_delta(
+        self._crosshair_tool.apply_wheel_delta(
             event.angleDelta().y(),
             step_delta=step_delta,
         )
 
-        if self._crosshair_tool.magnifier.is_active:
-            needs_immediate_capture: bool = (
-                zoom_changed
-                or self._crosshair_tool.magnifier.captured_pixmap is None
-            )
-            self._refresh_magnifier_capture(position, force=needs_immediate_capture)
-        else:
-            self._magnifier_refresh_timer.stop()
-            self._crosshair_tool.magnifier.clear_capture()
-
-        new_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(_DIRTY_RECT_PADDING)
-        self._repaint_crosshair_preview(previous_pos, previous_loupe, position, new_loupe)
+        new_padding: int = self._crosshair_tool.current_strip_padding(
+            _DIRTY_RECT_PADDING
+        )
+        new_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+        self._repaint_crosshair_preview(
+            previous_pos,
+            previous_padding,
+            previous_hud,
+            position,
+            new_padding,
+            new_hud,
+        )
         event.accept()
 
     def leaveEvent(self, event: QEvent) -> None:
         """Clear passive cursor previews when the pointer leaves the overlay window."""
         if self._active_tool is ToolType.CROSSHAIR:
-            self._magnifier_refresh_timer.stop()
             previous_pos: QPoint | None = self._crosshair_tool.cursor_position
-            previous_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(
+            previous_padding: int = self._crosshair_tool.current_strip_padding(
+                _DIRTY_RECT_PADDING
+            )
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
                 _DIRTY_RECT_PADDING
             )
             self._crosshair_tool.clear_preview()
             self._repaint_crosshair_preview(
                 previous_pos,
-                previous_loupe,
+                previous_padding,
+                previous_hud,
                 None,
+                _DIRTY_RECT_PADDING,
                 QRect(),
             )
         elif self._active_tool is ToolType.ERASER:
@@ -979,25 +837,23 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         if self._active_tool is ToolType.CROSSHAIR:
             previous_pos: QPoint | None = self._crosshair_tool.cursor_position
-            previous_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(
+            previous_padding: int = self._crosshair_tool.current_strip_padding(
                 _DIRTY_RECT_PADDING
             )
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
+                _DIRTY_RECT_PADDING
+            )
+            self._update_crosshair_display_context(position)
             self._crosshair_tool.handle_mouse_press(position)
-            if self._crosshair_tool.magnifier.is_active:
-                if (
-                    previous_pos != position
-                    or self._crosshair_tool.magnifier.captured_pixmap is None
-                ):
-                    self._refresh_magnifier_capture(position, force=True)
-                new_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(
-                    _DIRTY_RECT_PADDING
-                )
-                self._repaint_crosshair_preview(
-                    previous_pos,
-                    previous_loupe,
-                    position,
-                    new_loupe,
-                )
+            new_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+            self._repaint_crosshair_preview(
+                previous_pos,
+                previous_padding,
+                previous_hud,
+                position,
+                previous_padding,
+                new_hud,
+            )
             event.accept()
             return
 
@@ -1057,27 +913,22 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         if self._active_tool is ToolType.CROSSHAIR:
             previous_pos: QPoint | None = self._crosshair_tool.cursor_position
-            previous_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(
+            strip_padding: int = self._crosshair_tool.current_strip_padding(
                 _DIRTY_RECT_PADDING
             )
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
+                _DIRTY_RECT_PADDING
+            )
+            self._update_crosshair_display_context(raw_position)
             self._crosshair_tool.handle_mouse_move(raw_position)
-            if self._crosshair_tool.magnifier.is_active:
-                needs_initial_capture: bool = previous_pos is None or (
-                    self._crosshair_tool.magnifier.captured_pixmap is None
-                    and not self._crosshair_tool.magnifier.capture_failed
-                )
-                self._refresh_magnifier_capture(
-                    raw_position,
-                    force=needs_initial_capture,
-                )
-            new_loupe: QRect = self._crosshair_tool.loupe_dirty_rect(
-                _DIRTY_RECT_PADDING
-            )
+            new_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
             self._repaint_crosshair_preview(
                 previous_pos,
-                previous_loupe,
+                strip_padding,
+                previous_hud,
                 raw_position,
-                new_loupe,
+                strip_padding,
+                new_hud,
             )
             event.accept()
             return
@@ -1259,7 +1110,12 @@ class ScreenDrawingOverlayWindow(QWidget):
                 painter.setPen(self._pen_ruler)
                 painter.drawLine(stroke.start_point, stroke.end_point)
             elif isinstance(stroke, FullscreenCrosshairStroke):
-                painter.setPen(self._pen_crosshair)
+                if stroke.line_width == self._pen_crosshair.width():
+                    painter.setPen(self._pen_crosshair)
+                else:
+                    scaled_pen: QPen = QPen(self._pen_crosshair)
+                    scaled_pen.setWidth(stroke.line_width)
+                    painter.setPen(scaled_pen)
                 center: QPoint = stroke.center_point
                 painter.drawLine(0, center.y(), canvas_width, center.y())
                 painter.drawLine(center.x(), 0, center.x(), canvas_height)
