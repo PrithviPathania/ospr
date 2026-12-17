@@ -5,7 +5,7 @@ from __future__ import annotations
 from importlib.resources import as_file, files
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QMouseEvent, QPainter, QPixmap, QScreen
+from PySide6.QtGui import QCloseEvent, QIcon, QMouseEvent, QPainter, QPixmap, QScreen
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -16,7 +16,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ospr.overlay.screen_drawing_overlay_window import MarkingVisibilityState
+from ospr.toolbar.tool_context_popup import ToolContextPopup
 from ospr.tools.drawing_tool import ToolType
+from ospr.tools.fullscreen_crosshair_tool import DEFAULT_CROSSHAIR_OPACITY
 
 _TOOLBAR_BUTTON_STYLESHEET: str = """
 QPushButton {
@@ -50,6 +53,16 @@ QPushButton#standbyButton:checked:hover {
     background-color: rgba(82, 98, 120, 240);
     color: #ffffff;
     border: 1px solid #cbd5e1;
+}
+QPushButton#hideAllButton:checked {
+    background-color: rgba(124, 58, 237, 230);
+    color: #ffffff;
+    border: 1px solid #c4b5fd;
+}
+QPushButton#hideAllButton:checked:hover {
+    background-color: rgba(109, 40, 217, 240);
+    color: #ffffff;
+    border: 1px solid #ddd6fe;
 }
 QPushButton:disabled {
     background-color: rgba(20, 20, 25, 110);
@@ -121,6 +134,11 @@ class FloatingToolbarWindow(QWidget):
     undo_requested: Signal = Signal()
     redo_requested: Signal = Signal()
     clear_all_requested: Signal = Signal()
+    crosshair_opacity_changed: Signal = Signal(int)
+    hide_all_toggled: Signal = Signal(bool)
+    hide_pen_toggled: Signal = Signal(bool)
+    hide_rulers_toggled: Signal = Signal(bool)
+    hide_crosshairs_toggled: Signal = Signal(bool)
 
     def __init__(self, parent_widget: QWidget | None = None) -> None:
         """Initialize the floating toolbar window.
@@ -140,6 +158,7 @@ class FloatingToolbarWindow(QWidget):
 
         self._mouse_drag_start_position: QPoint = QPoint()
         self._tool_buttons: dict[ToolType, QPushButton] = {}
+        self._visibility_state: MarkingVisibilityState = MarkingVisibilityState()
 
         self._initialize_user_interface()
         self._position_toolbar_on_screen()
@@ -175,6 +194,11 @@ class FloatingToolbarWindow(QWidget):
         return self._eraser_button
 
     @property
+    def hide_all_button(self) -> QPushButton:
+        """Return the global Hide All Markings eye toggle button."""
+        return self._hide_all_button
+
+    @property
     def undo_button(self) -> QPushButton:
         """Return the Undo action button."""
         return self._undo_button
@@ -188,6 +212,26 @@ class FloatingToolbarWindow(QWidget):
     def clear_all_button(self) -> QPushButton:
         """Return the Clear All action button."""
         return self._clear_all_button
+
+    @property
+    def draw_context_popup(self) -> ToolContextPopup:
+        """Return the left-anchored right-click flyout popup for the Draw button."""
+        return self._draw_context_popup
+
+    @property
+    def ruler_context_popup(self) -> ToolContextPopup:
+        """Return the left-anchored right-click flyout popup for the Ruler button."""
+        return self._ruler_context_popup
+
+    @property
+    def crosshair_context_popup(self) -> ToolContextPopup:
+        """Return the left-anchored right-click flyout popup for the Crosshair button."""
+        return self._crosshair_context_popup
+
+    @property
+    def visibility_state(self) -> MarkingVisibilityState:
+        """Return the last synchronized MarkingVisibilityState."""
+        return self._visibility_state
 
     @property
     def active_tool(self) -> ToolType | None:
@@ -253,19 +297,19 @@ class FloatingToolbarWindow(QWidget):
         self._draw_button: QPushButton = self._create_toolbar_button(
             "draw.svg",
             "Draw",
-            "Draw (F1) — Hold Shift for 45° straight lines (click again to deselect)",
+            "Draw (F1) — Hold Shift for 45° straight lines, Right-click to hide (click again to deselect)",
             checkable=True,
         )
         self._ruler_button: QPushButton = self._create_toolbar_button(
             "ruler.svg",
             "Ruler",
-            "Ruler (F2) — Hold Shift for vertical (physical px) (click again to deselect)",
+            "Ruler (F2) — Hold Shift for vertical (physical px), Right-click to hide (click again to deselect)",
             checkable=True,
         )
         self._crosshair_button: QPushButton = self._create_toolbar_button(
             "crosshair.svg",
             "Crosshair",
-            "Full-Screen Crosshair (F4) — Hold Ctrl + Scroll to resize lines (click again to deselect)",
+            "Full-Screen Crosshair (F4) — Ctrl + Scroll to resize lines, Right-click for opacity & visibility (click again to deselect)",
             checkable=True,
         )
         self._eraser_button: QPushButton = self._create_toolbar_button(
@@ -288,6 +332,18 @@ class FloatingToolbarWindow(QWidget):
         separator.setFixedHeight(2)
         separator.setStyleSheet("background-color: rgba(255, 255, 255, 30); border: none;")
 
+        # Global non-destructive Hide All Markings eye toggle (kept outside _tool_buttons)
+        self._eye_open_icon: QIcon = _load_svg_icon("eye.svg")
+        self._eye_closed_icon: QIcon = _load_svg_icon("eyeClosed.svg")
+        self._hide_all_button: QPushButton = self._create_toolbar_button(
+            "eye.svg",
+            "Hide All Markings",
+            "Hide All Markings (F5)",
+            checkable=True,
+        )
+        self._hide_all_button.setObjectName("hideAllButton")
+        self._hide_all_button.setIcon(self._eye_open_icon)
+
         # History & canvas action buttons (Undo/Redo strictly button-only; no hotkeys)
         self._undo_button: QPushButton = self._create_toolbar_button(
             "undo.svg",
@@ -308,6 +364,59 @@ class FloatingToolbarWindow(QWidget):
             checkable=False,
         )
 
+        # Shared left-anchored right-click flyout menus (ADRs 12 & 13)
+        self._draw_context_popup: ToolContextPopup = ToolContextPopup(
+            "Hide Pen (F6)",
+            include_opacity_slider=False,
+            parent=self,
+        )
+        self._ruler_context_popup: ToolContextPopup = ToolContextPopup(
+            "Hide Rulers (F7)",
+            include_opacity_slider=False,
+            parent=self,
+        )
+        self._crosshair_context_popup: ToolContextPopup = ToolContextPopup(
+            "Hide Crosshairs (F8)",
+            include_opacity_slider=True,
+            initial_opacity=DEFAULT_CROSSHAIR_OPACITY,
+            parent=self,
+        )
+        self._context_popups: tuple[ToolContextPopup, ...] = (
+            self._draw_context_popup,
+            self._ruler_context_popup,
+            self._crosshair_context_popup,
+        )
+
+        self._draw_button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._ruler_button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._crosshair_button.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self._draw_button.customContextMenuRequested.connect(
+            lambda _pos: self._toggle_tool_context_popup(
+                self._draw_button, self._draw_context_popup
+            )
+        )
+        self._ruler_button.customContextMenuRequested.connect(
+            lambda _pos: self._toggle_tool_context_popup(
+                self._ruler_button, self._ruler_context_popup
+            )
+        )
+        self._crosshair_button.customContextMenuRequested.connect(
+            lambda _pos: self._toggle_tool_context_popup(
+                self._crosshair_button, self._crosshair_context_popup
+            )
+        )
+
+        self._draw_context_popup.hide_toggled.connect(self.hide_pen_toggled.emit)
+        self._ruler_context_popup.hide_toggled.connect(self.hide_rulers_toggled.emit)
+        self._crosshair_context_popup.hide_toggled.connect(
+            self.hide_crosshairs_toggled.emit
+        )
+        self._crosshair_context_popup.opacity_changed.connect(
+            self.crosshair_opacity_changed.emit
+        )
+
         # Undo and Redo start visually dimmed and disabled until history exists
         self.set_history_state(can_undo=False, can_redo=False)
 
@@ -326,7 +435,8 @@ class FloatingToolbarWindow(QWidget):
             lambda checked: self._on_tool_button_toggled(ToolType.ERASER, checked)
         )
 
-        # Wire action buttons
+        # Wire visibility and action buttons
+        self._hide_all_button.toggled.connect(self._on_hide_all_button_toggled)
         self._undo_button.clicked.connect(self.undo_requested.emit)
         self._redo_button.clicked.connect(self.redo_requested.emit)
         self._clear_all_button.clicked.connect(self.clear_all_requested.emit)
@@ -338,6 +448,7 @@ class FloatingToolbarWindow(QWidget):
             self._crosshair_button,
             self._eraser_button,
             separator,
+            self._hide_all_button,
             self._undo_button,
             self._redo_button,
             self._clear_all_button,
@@ -397,6 +508,68 @@ class FloatingToolbarWindow(QWidget):
         button: QPushButton = self._tool_buttons[tool_type]
         button.toggle()
 
+    def _sync_hide_all_button_appearance(self, hidden: bool) -> None:
+        """Update hide_all_button icon, accessible name, tooltip, and popup notes."""
+        if hidden:
+            self._hide_all_button.setIcon(self._eye_closed_icon)
+            self._hide_all_button.setAccessibleName("Show All Markings")
+            self._hide_all_button.setToolTip(
+                "Show All Markings (F5) — Markings hidden"
+            )
+        else:
+            self._hide_all_button.setIcon(self._eye_open_icon)
+            self._hide_all_button.setAccessibleName("Hide All Markings")
+            self._hide_all_button.setToolTip("Hide All Markings (F5)")
+
+        for popup in self._context_popups:
+            popup.set_all_hidden_note_visible(hidden)
+
+    def _on_hide_all_button_toggled(self, checked: bool) -> None:
+        """Toggle global marking visibility without changing active_tool or OverlayMode."""
+        is_hidden: bool = bool(checked)
+        self._visibility_state = MarkingVisibilityState(
+            hide_all=is_hidden,
+            hide_pen=self._visibility_state.hide_pen,
+            hide_rulers=self._visibility_state.hide_rulers,
+            hide_crosshairs=self._visibility_state.hide_crosshairs,
+        )
+        self._sync_hide_all_button_appearance(is_hidden)
+        self.hide_all_toggled.emit(is_hidden)
+
+    def _toggle_tool_context_popup(
+        self,
+        anchor_button: QPushButton,
+        popup: ToolContextPopup,
+    ) -> None:
+        """Toggle a left-anchored tool flyout popup without toggling active_tool."""
+        for other_popup in self._context_popups:
+            if other_popup is not popup and other_popup.isVisible():
+                other_popup.hide()
+
+        if popup.isVisible():
+            popup.hide()
+            return
+
+        popup.show_anchored_to(anchor_button, self)
+
+    def set_visibility_state(self, state: MarkingVisibilityState) -> None:
+        """Synchronize the eye button and all tool right-click checkboxes with ``state``."""
+        self._visibility_state = state
+
+        if self._hide_all_button.isChecked() != state.hide_all:
+            self._hide_all_button.blockSignals(True)
+            self._hide_all_button.setChecked(state.hide_all)
+            self._hide_all_button.blockSignals(False)
+
+        self._sync_hide_all_button_appearance(state.hide_all)
+        self._draw_context_popup.set_category_hidden(state.hide_pen)
+        self._ruler_context_popup.set_category_hidden(state.hide_rulers)
+        self._crosshair_context_popup.set_category_hidden(state.hide_crosshairs)
+
+    def set_crosshair_opacity(self, opacity_percent: int) -> None:
+        """Synchronize the crosshair opacity slider readout without emitting signals."""
+        self._crosshair_context_popup.set_opacity(opacity_percent)
+
     def set_history_state(self, can_undo: bool, can_redo: bool) -> None:
         """Enable or disable (and visually dim) the Undo and Redo buttons.
 
@@ -448,6 +621,13 @@ class FloatingToolbarWindow(QWidget):
             )
             self.move(new_window_position)
             mouse_event.accept()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Hide any open context popups cleanly when the toolbar closes."""
+        for popup in self._context_popups:
+            if popup.isVisible():
+                popup.hide()
+        super().closeEvent(event)
 
     def mouseReleaseEvent(self, mouse_event: QMouseEvent) -> None:
         """Finalize window dragging when the left mouse button is released.

@@ -60,7 +60,7 @@ class OsprApplication:
 
         Args:
             command_line_arguments: Optional command line argument list.
-            hotkey_bindings: Optional configurable global hotkey bindings (F1–F4).
+            hotkey_bindings: Optional configurable global hotkey bindings (F1–F8).
             hotkey_listener: Optional preconfigured GlobalHotkeyListener instance.
         """
         arguments: list[str] = (
@@ -116,6 +116,27 @@ class OsprApplication:
         self._floating_toolbar_window.clear_all_requested.connect(
             self._screen_drawing_overlay_window.clear_all
         )
+        self._floating_toolbar_window.crosshair_opacity_changed.connect(
+            self._screen_drawing_overlay_window.set_crosshair_opacity
+        )
+        self._screen_drawing_overlay_window.crosshair_opacity_changed.connect(
+            self._floating_toolbar_window.set_crosshair_opacity
+        )
+        self._floating_toolbar_window.hide_all_toggled.connect(
+            self._screen_drawing_overlay_window.set_hide_all
+        )
+        self._floating_toolbar_window.hide_pen_toggled.connect(
+            self._screen_drawing_overlay_window.set_hide_pen
+        )
+        self._floating_toolbar_window.hide_rulers_toggled.connect(
+            self._screen_drawing_overlay_window.set_hide_rulers
+        )
+        self._floating_toolbar_window.hide_crosshairs_toggled.connect(
+            self._screen_drawing_overlay_window.set_hide_crosshairs
+        )
+        self._screen_drawing_overlay_window.visibility_changed.connect(
+            self._floating_toolbar_window.set_visibility_state
+        )
         self._screen_drawing_overlay_window.history_state_changed.connect(
             self._floating_toolbar_window.set_history_state
         )
@@ -132,9 +153,15 @@ class OsprApplication:
             can_undo=self._history.can_undo,
             can_redo=self._history.can_redo,
         )
+        self._floating_toolbar_window.set_crosshair_opacity(
+            self._screen_drawing_overlay_window.crosshair_opacity
+        )
+        self._floating_toolbar_window.set_visibility_state(
+            self._screen_drawing_overlay_window.visibility
+        )
 
     def _connect_hotkeys(self) -> None:
-        """Wire GlobalHotkeyListener Qt signals (F1–F4 only) to UI actions."""
+        """Wire GlobalHotkeyListener Qt signals (F1–F8 only) to UI actions."""
         self._global_hotkey_listener.toggle_drawing_mode_requested.connect(
             self._toggle_drawing_tool
         )
@@ -146,6 +173,18 @@ class OsprApplication:
         )
         self._global_hotkey_listener.toggle_crosshair_mode_requested.connect(
             self._toggle_crosshair_tool
+        )
+        self._global_hotkey_listener.toggle_hide_all_requested.connect(
+            self._screen_drawing_overlay_window.toggle_hide_all
+        )
+        self._global_hotkey_listener.toggle_hide_pen_requested.connect(
+            self._screen_drawing_overlay_window.toggle_hide_pen
+        )
+        self._global_hotkey_listener.toggle_hide_ruler_requested.connect(
+            self._screen_drawing_overlay_window.toggle_hide_rulers
+        )
+        self._global_hotkey_listener.toggle_hide_crosshair_requested.connect(
+            self._screen_drawing_overlay_window.toggle_hide_crosshairs
         )
 
     def _toggle_drawing_tool(self) -> None:

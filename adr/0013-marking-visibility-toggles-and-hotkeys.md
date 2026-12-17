@@ -74,7 +74,7 @@ We will introduce **non-destructive visibility toggles** for all markings (globa
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

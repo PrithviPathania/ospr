@@ -39,6 +39,25 @@ CROSSHAIR_ZOOM_LEVELS: tuple[float, ...] = (
 )
 BASE_CROSSHAIR_LINE_WIDTH: int = DEFAULT_CROSSHAIR_LINE_WIDTH
 DEFAULT_WHEEL_DELTA_PER_STEP: int = 120
+DEFAULT_CROSSHAIR_OPACITY: int = 86
+CROSSHAIR_COMMITTED_MAX_ALPHA: int = 255
+CROSSHAIR_PASSIVE_GUIDE_MAX_ALPHA: int = 150
+CROSSHAIR_SCALED_PREVIEW_MAX_ALPHA: int = 134
+
+
+def opacity_percent_to_alpha(opacity_percent: int, max_alpha: int = 255) -> int:
+    """Convert an opacity percentage (``0..100``) into a clamped alpha byte.
+
+    Args:
+        opacity_percent: Desired opacity in ``[0, 100]`` (values outside are clamped).
+        max_alpha: Alpha value corresponding to ``100%`` opacity (defaults to ``255``).
+
+    Returns:
+        Rounded alpha channel value in ``[0, max_alpha]``.
+    """
+    clamped_percent: int = max(0, min(100, int(opacity_percent)))
+    clamped_max: int = max(0, min(255, int(max_alpha)))
+    return round(clamped_percent * clamped_max / 100)
 
 _DEFAULT_STRIP_PADDING: int = 12
 _STRIP_EXTRA_MARGIN: int = 8
@@ -91,13 +110,31 @@ class FullscreenCrosshairTool(DrawingTool):
         self._cursor_position: QPoint | None = None
         self._last_committed_stroke: FullscreenCrosshairStroke | None = None
         self._screen_bounds: QRect = QRect(0, 0, 1920, 1080)
+        self._has_display_context: bool = False
+        self._opacity_percent: int = DEFAULT_CROSSHAIR_OPACITY
 
         self._pen_passive_guide: QPen = QPen(
-            QColor(168, 85, 247, 130),
+            QColor(
+                168,
+                85,
+                247,
+                opacity_percent_to_alpha(
+                    DEFAULT_CROSSHAIR_OPACITY,
+                    CROSSHAIR_PASSIVE_GUIDE_MAX_ALPHA,
+                ),
+            ),
             1,
             Qt.PenStyle.DotLine,
         )
-        self._scaled_preview_color: QColor = QColor(168, 85, 247, 115)
+        self._scaled_preview_color: QColor = QColor(
+            168,
+            85,
+            247,
+            opacity_percent_to_alpha(
+                DEFAULT_CROSSHAIR_OPACITY,
+                CROSSHAIR_SCALED_PREVIEW_MAX_ALPHA,
+            ),
+        )
         self._hud_bg_color: QColor = QColor(17, 24, 39, 225)
         self._hud_text_color: QColor = QColor(255, 255, 255, 255)
         self._hud_border_color: QColor = QColor(168, 85, 247, 190)
@@ -148,14 +185,48 @@ class FullscreenCrosshairTool(DrawingTool):
         """Return the active screen bounds in overlay-local logical coordinates."""
         return QRect(self._screen_bounds)
 
+    @property
+    def opacity_percent(self) -> int:
+        """Return the current crosshair opacity percentage (``0..100``)."""
+        return self._opacity_percent
+
+    @property
+    def passive_guide_alpha(self) -> int:
+        """Return the current alpha channel of the passive dotted crosshair guide."""
+        return self._pen_passive_guide.color().alpha()
+
+    @property
+    def scaled_preview_alpha(self) -> int:
+        """Return the current alpha channel of the scaled crosshair preview band."""
+        return self._scaled_preview_color.alpha()
+
+    def set_opacity(self, opacity_percent: int) -> None:
+        """Scale passive guide and zoomed preview band alphas proportionally to ``opacity_percent``.
+
+        The zoom HUD pill remains at full legibility even when opacity is set to ``0%``.
+        """
+        clamped: int = max(0, min(100, int(opacity_percent)))
+        self._opacity_percent = clamped
+
+        passive_color: QColor = self._pen_passive_guide.color()
+        passive_color.setAlpha(
+            opacity_percent_to_alpha(clamped, CROSSHAIR_PASSIVE_GUIDE_MAX_ALPHA)
+        )
+        self._pen_passive_guide.setColor(passive_color)
+
+        self._scaled_preview_color.setAlpha(
+            opacity_percent_to_alpha(clamped, CROSSHAIR_SCALED_PREVIEW_MAX_ALPHA)
+        )
+
     def set_display_context(
         self,
         screen_bounds: QRect,
         _device_pixel_ratio: float = 1.0,
     ) -> None:
-        """Update active screen bounds used to clamp the zoom indicator HUD."""
-        if not screen_bounds.isNull():
+        """Update active screen bounds used to clip previews, strokes, and the zoom HUD."""
+        if not screen_bounds.isEmpty():
             self._screen_bounds = QRect(screen_bounds)
+            self._has_display_context = True
 
     def set_hud_colors(
         self,
@@ -303,15 +374,35 @@ class FullscreenCrosshairTool(DrawingTool):
         canvas_width: int,
         canvas_height: int,
         padding: int = _DEFAULT_STRIP_PADDING,
+        screen_bounds: QRect | None = None,
     ) -> tuple[QRect, QRect]:
-        """Return minimal horizontal and vertical dirty-rect strips for a crosshair."""
-        horizontal_strip: QRect = QRect(
+        """Return minimal horizontal and vertical dirty-rect strips for a crosshair.
+
+        When ``screen_bounds`` is provided and non-empty, both strips are confined
+        strictly inside ``screen_bounds`` so neighboring monitors are never invalidated.
+        """
+        if screen_bounds is not None and not screen_bounds.isEmpty():
+            horizontal_strip: QRect = QRect(
+                screen_bounds.left(),
+                center.y() - padding,
+                screen_bounds.width(),
+                padding * 2,
+            ).intersected(screen_bounds)
+            vertical_strip: QRect = QRect(
+                center.x() - padding,
+                screen_bounds.top(),
+                padding * 2,
+                screen_bounds.height(),
+            ).intersected(screen_bounds)
+            return horizontal_strip, vertical_strip
+
+        horizontal_strip = QRect(
             0,
             center.y() - padding,
             canvas_width,
             padding * 2,
         )
-        vertical_strip: QRect = QRect(
+        vertical_strip = QRect(
             center.x() - padding,
             0,
             padding * 2,
@@ -320,12 +411,20 @@ class FullscreenCrosshairTool(DrawingTool):
         return horizontal_strip, vertical_strip
 
     def handle_mouse_press(self, position: QPoint) -> None:
-        """Commit a full-screen horizontal and vertical crosshair at the clicked point."""
+        """Commit a single-screen horizontal and vertical crosshair at the clicked point."""
         clicked_point: QPoint = QPoint(position)
         self._cursor_position = clicked_point
+
+        committed_bounds: QRect | None = None
+        if not self._screen_bounds.isEmpty() and (
+            self._screen_bounds.contains(clicked_point) or self._has_display_context
+        ):
+            committed_bounds = QRect(self._screen_bounds)
+
         stroke: FullscreenCrosshairStroke = FullscreenCrosshairStroke(
             center_point=clicked_point,
             line_width=self.line_width,
+            screen_bounds=committed_bounds,
         )
         self._last_committed_stroke = stroke
         if self._on_stroke_committed is not None:
@@ -340,32 +439,47 @@ class FullscreenCrosshairTool(DrawingTool):
         self._cursor_position = QPoint(position)
 
     def render_active_preview(self, painter: QPainter) -> None:
-        """Render the passive crosshair guide and, when zoomed, scaled preview + badge."""
+        """Render the clipped passive crosshair guide and, when zoomed, scaled preview + badge."""
         if self._cursor_position is None:
             return
 
         canvas_rect: QRect = painter.window()
-        canvas_width: int = canvas_rect.width()
-        canvas_height: int = canvas_rect.height()
-        if canvas_width <= 0 or canvas_height <= 0:
+        if canvas_rect.width() <= 0 or canvas_rect.height() <= 0:
             return
 
+        bounds: QRect = (
+            self._screen_bounds.intersected(canvas_rect)
+            if not self._screen_bounds.isEmpty()
+            else canvas_rect
+        )
         cx: int = self._cursor_position.x()
         cy: int = self._cursor_position.y()
 
-        if self.is_zoomed:
-            scaled_preview_pen: QPen = QPen(
-                self._scaled_preview_color,
-                self.line_width,
-                Qt.PenStyle.DashLine,
-            )
-            painter.setPen(scaled_preview_pen)
-            painter.drawLine(0, cy, canvas_width, cy)
-            painter.drawLine(cx, 0, cx, canvas_height)
+        if not bounds.isEmpty():
+            bounds_left: int = bounds.left()
+            bounds_right: int = bounds.left() + bounds.width()
+            bounds_top: int = bounds.top()
+            bounds_bottom: int = bounds.top() + bounds.height()
 
-        painter.setPen(self._pen_passive_guide)
-        painter.drawLine(0, cy, canvas_width, cy)
-        painter.drawLine(cx, 0, cx, canvas_height)
+            painter.save()
+            try:
+                painter.setClipRect(bounds, Qt.ClipOperation.IntersectClip)
+                if self.is_zoomed and self._scaled_preview_color.alpha() > 0:
+                    scaled_preview_pen: QPen = QPen(
+                        self._scaled_preview_color,
+                        self.line_width,
+                        Qt.PenStyle.DashLine,
+                    )
+                    painter.setPen(scaled_preview_pen)
+                    painter.drawLine(bounds_left, cy, bounds_right, cy)
+                    painter.drawLine(cx, bounds_top, cx, bounds_bottom)
+
+                if self._pen_passive_guide.color().alpha() > 0:
+                    painter.setPen(self._pen_passive_guide)
+                    painter.drawLine(bounds_left, cy, bounds_right, cy)
+                    painter.drawLine(cx, bounds_top, cx, bounds_bottom)
+            finally:
+                painter.restore()
 
         if self.is_zoomed:
             self._render_zoom_badge(painter)

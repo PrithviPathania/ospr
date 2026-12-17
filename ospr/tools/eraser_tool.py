@@ -27,6 +27,7 @@ class EraserTool(DrawingTool):
         on_strokes_removed: Callable[[tuple[Stroke, ...]], None] | None = None,
         on_command_committed: Callable[[EraseStrokesCommand], None] | None = None,
         on_redo_cleared: Callable[[], None] | None = None,
+        is_stroke_visible: Callable[[Stroke], bool] | None = None,
     ) -> None:
         """Initialize the eraser tool.
 
@@ -39,6 +40,8 @@ class EraserTool(DrawingTool):
                 ``EraseStrokesCommand`` is pushed to history.
             on_redo_cleared: Optional callback invoked when starting an erasure clears
                 the redo stack.
+            is_stroke_visible: Optional visibility predicate. Hidden strokes are skipped
+                so users never erase invisible markings unintentionally.
         """
         if radius <= 0.0:
             raise ValueError("Eraser radius must be strictly positive.")
@@ -52,6 +55,9 @@ class EraserTool(DrawingTool):
             on_command_committed
         )
         self._on_redo_cleared: Callable[[], None] | None = on_redo_cleared
+        self._is_stroke_visible: Callable[[Stroke], bool] = (
+            is_stroke_visible if is_stroke_visible is not None else (lambda _stroke: True)
+        )
 
         self._is_erasing: bool = False
         self._cursor_position: QPoint | None = None
@@ -96,11 +102,11 @@ class EraserTool(DrawingTool):
         )
 
     def _erase_at_point(self, position: QPoint) -> list[Stroke]:
-        """Remove all active strokes whose hit_test intersects ``position`` within radius."""
+        """Remove all visible active strokes whose hit_test intersects ``position`` within radius."""
         matched_strokes: list[Stroke] = [
             stroke
             for stroke in self._history.strokes
-            if stroke.hit_test(position, self._radius)
+            if self._is_stroke_visible(stroke) and stroke.hit_test(position, self._radius)
         ]
         if not matched_strokes:
             return []

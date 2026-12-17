@@ -1,0 +1,409 @@
+"""Shared left-anchored right-click flyout menu for OSPR toolbar tools (ADRs 12 & 13)."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QKeyEvent, QScreen
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ospr.tools.fullscreen_crosshair_tool import DEFAULT_CROSSHAIR_OPACITY
+
+_DEFAULT_POPUP_GAP: int = 8
+_DEFAULT_SCREEN_MARGIN: int = 8
+_SLIDER_POPUP_MIN_WIDTH: int = 216
+_CHECKBOX_ONLY_POPUP_MIN_WIDTH: int = 176
+_OPACITY_LABEL_MIN_WIDTH: int = 44
+
+
+def compute_left_anchored_popup_position(
+    button_global_rect: QRect,
+    toolbar_frame_rect: QRect,
+    popup_size: QSize,
+    screen_bounds: QRect,
+    *,
+    gap: int = _DEFAULT_POPUP_GAP,
+    margin: int = _DEFAULT_SCREEN_MARGIN,
+) -> QPoint:
+    """Compute a screen-clamped position anchored to the left of a toolbar button.
+
+    Places the popup directly to the left of ``toolbar_frame_rect`` and vertically
+    centered on ``button_global_rect``. When the toolbar sits near the left edge of
+    ``screen_bounds``, flips horizontally to the right side of the toolbar and clamps
+    both axes inside ``screen_bounds`` with ``margin`` (supporting negative multi-monitor
+    offsets).
+    """
+    popup_width: int = max(1, popup_size.width())
+    popup_height: int = max(1, popup_size.height())
+
+    bounds_left: int = screen_bounds.left()
+    bounds_right: int = screen_bounds.left() + screen_bounds.width()
+    bounds_top: int = screen_bounds.top()
+    bounds_bottom: int = screen_bounds.top() + screen_bounds.height()
+
+    popup_x: int = toolbar_frame_rect.left() - gap - popup_width
+    if popup_x < bounds_left + margin:
+        popup_x = toolbar_frame_rect.right() + 1 + gap
+
+    min_x: int = bounds_left + margin
+    max_x: int = bounds_right - margin - popup_width
+    if max_x >= min_x:
+        popup_x = max(min_x, min(popup_x, max_x))
+    else:
+        popup_x = bounds_left
+
+    button_center_y: int = button_global_rect.top() + (button_global_rect.height() // 2)
+    popup_y: int = button_center_y - (popup_height // 2)
+
+    min_y: int = bounds_top + margin
+    max_y: int = bounds_bottom - margin - popup_height
+    if max_y >= min_y:
+        popup_y = max(min_y, min(popup_y, max_y))
+    else:
+        popup_y = bounds_top
+
+    return QPoint(popup_x, popup_y)
+
+
+def _build_popup_stylesheet(
+    *,
+    bg_color: str = "rgba(24, 24, 30, 242)",
+    border_color: str = "rgba(255, 255, 255, 42)",
+    text_color: str = "#f3f4f6",
+    muted_text_color: str = "#9ca3af",
+    accent_color: str = "#a855f7",
+    divider_color: str = "rgba(255, 255, 255, 28)",
+) -> str:
+    """Build the QSS stylesheet for ``ToolContextPopup`` (ready for ADR 7 theme updates)."""
+    return f"""
+QFrame#toolContextPopupContainer {{
+    background-color: {bg_color};
+    border: 1px solid {border_color};
+    border-radius: 10px;
+}}
+QLabel {{
+    color: {text_color};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#opacityValueLabel {{
+    color: {text_color};
+    font-size: 12px;
+    font-weight: 700;
+}}
+QLabel#allHiddenNoteLabel {{
+    color: {muted_text_color};
+    font-size: 11px;
+    font-weight: 500;
+}}
+QFrame#toolContextPopupDivider {{
+    background-color: {divider_color};
+    border: none;
+}}
+QSlider::groove:horizontal {{
+    height: 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 35);
+}}
+QSlider::sub-page:horizontal {{
+    height: 6px;
+    border-radius: 3px;
+    background: {accent_color};
+}}
+QSlider::handle:horizontal {{
+    background: #ffffff;
+    border: 2px solid {accent_color};
+    width: 14px;
+    height: 14px;
+    margin: -5px 0;
+    border-radius: 8px;
+}}
+QSlider::handle:horizontal:hover {{
+    background: #f5f3ff;
+}}
+QCheckBox {{
+    color: {text_color};
+    font-size: 12px;
+    font-weight: 500;
+    spacing: 8px;
+    background: transparent;
+}}
+QCheckBox::indicator {{
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 90);
+    background-color: rgba(255, 255, 255, 16);
+}}
+QCheckBox::indicator:hover {{
+    border-color: {accent_color};
+}}
+QCheckBox::indicator:checked {{
+    background-color: {accent_color};
+    border-color: {accent_color};
+}}
+"""
+
+
+class ToolContextPopup(QFrame):
+    """Frameless left-anchored right-click flyout menu for OSPR toolbar tools.
+
+    Hosts per-tool visibility checkboxes (ADR 13) on Draw, Ruler, and Crosshair
+    buttons, and optionally hosts the live ``0``–``100%`` crosshair opacity slider
+    (ADR 12) on the Crosshair button.
+    """
+
+    opacity_changed: Signal = Signal(int)
+    hide_toggled: Signal = Signal(bool)
+
+    def __init__(
+        self,
+        hide_checkbox_label: str,
+        *,
+        include_opacity_slider: bool = False,
+        initial_opacity: int = DEFAULT_CROSSHAIR_OPACITY,
+        parent: QWidget | None = None,
+    ) -> None:
+        """Initialize the frameless tool context popup.
+
+        Args:
+            hide_checkbox_label: Label for the category visibility checkbox
+                (e.g., ``"Hide Crosshairs (F8)"``).
+            include_opacity_slider: When True, include the ``0``–``100%`` crosshair
+                opacity slider above the visibility checkbox.
+            initial_opacity: Starting opacity percentage in ``[0, 100]``.
+            parent: Optional parent widget.
+        """
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        self._include_opacity_slider: bool = include_opacity_slider
+        self._opacity_percent: int = max(0, min(100, int(initial_opacity)))
+        self._opacity_slider: QSlider | None = None
+        self._opacity_value_label: QLabel | None = None
+
+        outer_layout: QVBoxLayout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        self._container: QFrame = QFrame(self)
+        self._container.setObjectName("toolContextPopupContainer")
+        self._container.setMinimumWidth(
+            _SLIDER_POPUP_MIN_WIDTH
+            if include_opacity_slider
+            else _CHECKBOX_ONLY_POPUP_MIN_WIDTH
+        )
+        outer_layout.addWidget(self._container)
+
+        content_layout: QVBoxLayout = QVBoxLayout(self._container)
+        content_layout.setContentsMargins(12, 10, 12, 10)
+        content_layout.setSpacing(8)
+
+        if include_opacity_slider:
+            header_row: QHBoxLayout = QHBoxLayout()
+            header_row.setContentsMargins(0, 0, 0, 0)
+            header_row.setSpacing(8)
+
+            title_label: QLabel = QLabel("Crosshair Opacity", self._container)
+            self._opacity_value_label = QLabel(
+                f"{self._opacity_percent}%",
+                self._container,
+            )
+            self._opacity_value_label.setObjectName("opacityValueLabel")
+            self._opacity_value_label.setMinimumWidth(_OPACITY_LABEL_MIN_WIDTH)
+            self._opacity_value_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+
+            header_row.addWidget(title_label)
+            header_row.addStretch(1)
+            header_row.addWidget(self._opacity_value_label)
+            content_layout.addLayout(header_row)
+
+            self._opacity_slider = QSlider(Qt.Orientation.Horizontal, self._container)
+            self._opacity_slider.setRange(0, 100)
+            self._opacity_slider.setSingleStep(1)
+            self._opacity_slider.setPageStep(10)
+            self._opacity_slider.setTracking(True)
+            self._opacity_slider.setValue(self._opacity_percent)
+            self._opacity_slider.setAccessibleName("Crosshair Opacity")
+            self._opacity_slider.valueChanged.connect(self._on_slider_value_changed)
+            content_layout.addWidget(self._opacity_slider)
+
+            divider: QFrame = QFrame(self._container)
+            divider.setObjectName("toolContextPopupDivider")
+            divider.setFrameShape(QFrame.Shape.HLine)
+            divider.setFixedHeight(1)
+            content_layout.addWidget(divider)
+
+        self._hide_checkbox: QCheckBox = QCheckBox(hide_checkbox_label, self._container)
+        self._hide_checkbox.setAccessibleName(hide_checkbox_label)
+        self._hide_checkbox.toggled.connect(self._on_hide_checkbox_toggled)
+        content_layout.addWidget(self._hide_checkbox)
+
+        self._all_hidden_note_label: QLabel = QLabel(
+            "All markings hidden (F5)",
+            self._container,
+        )
+        self._all_hidden_note_label.setObjectName("allHiddenNoteLabel")
+        self._all_hidden_note_label.setVisible(False)
+        content_layout.addWidget(self._all_hidden_note_label)
+
+        self.apply_theme()
+        self.adjustSize()
+
+    @property
+    def opacity_slider(self) -> QSlider | None:
+        """Return the crosshair opacity QSlider when present, or None."""
+        return self._opacity_slider
+
+    @property
+    def opacity_value_label(self) -> QLabel | None:
+        """Return the percentage readout QLabel when present, or None."""
+        return self._opacity_value_label
+
+    @property
+    def hide_checkbox(self) -> QCheckBox:
+        """Return the per-category hide QCheckBox."""
+        return self._hide_checkbox
+
+    @property
+    def all_hidden_note_label(self) -> QLabel:
+        """Return the muted notice label shown when Hide All is active."""
+        return self._all_hidden_note_label
+
+    @property
+    def opacity(self) -> int:
+        """Return the currently displayed opacity percentage (``0..100``)."""
+        return self._opacity_percent
+
+    @property
+    def is_category_hidden(self) -> bool:
+        """Return True when the category hide checkbox is checked."""
+        return self._hide_checkbox.isChecked()
+
+    def apply_theme(
+        self,
+        *,
+        bg_color: str = "rgba(24, 24, 30, 242)",
+        border_color: str = "rgba(255, 255, 255, 42)",
+        text_color: str = "#f3f4f6",
+        muted_text_color: str = "#9ca3af",
+        accent_color: str = "#a855f7",
+        divider_color: str = "rgba(255, 255, 255, 28)",
+    ) -> None:
+        """Apply chrome colors to the popup container (ADR 7 ThemePalette hook)."""
+        self._container.setStyleSheet(
+            _build_popup_stylesheet(
+                bg_color=bg_color,
+                border_color=border_color,
+                text_color=text_color,
+                muted_text_color=muted_text_color,
+                accent_color=accent_color,
+                divider_color=divider_color,
+            )
+        )
+
+    def set_opacity(self, opacity_percent: int) -> None:
+        """Synchronize the slider and percentage readout without emitting signals."""
+        clamped: int = max(0, min(100, int(opacity_percent)))
+        self._opacity_percent = clamped
+        if self._opacity_value_label is not None:
+            self._opacity_value_label.setText(f"{clamped}%")
+        if self._opacity_slider is not None and self._opacity_slider.value() != clamped:
+            self._opacity_slider.blockSignals(True)
+            self._opacity_slider.setValue(clamped)
+            self._opacity_slider.blockSignals(False)
+
+    def set_category_hidden(self, hidden: bool) -> None:
+        """Synchronize the category hide checkbox without emitting signals."""
+        should_check: bool = bool(hidden)
+        if self._hide_checkbox.isChecked() != should_check:
+            self._hide_checkbox.blockSignals(True)
+            self._hide_checkbox.setChecked(should_check)
+            self._hide_checkbox.blockSignals(False)
+
+    def set_all_hidden_note_visible(self, visible: bool) -> None:
+        """Show or hide the muted 'All markings hidden (F5)' notice."""
+        should_show: bool = bool(visible)
+        if self._all_hidden_note_label.isHidden() == should_show:
+            self._all_hidden_note_label.setVisible(should_show)
+            container_layout = self._container.layout()
+            if container_layout is not None:
+                container_layout.invalidate()
+                container_layout.activate()
+            self._container.adjustSize()
+            self.adjustSize()
+            hint: QSize = self.sizeHint()
+            if hint.isValid():
+                self.resize(hint)
+
+    def show_anchored_to(
+        self,
+        anchor_button: QWidget,
+        toolbar_widget: QWidget,
+    ) -> None:
+        """Position the popup to the left of ``anchor_button`` and show it on top."""
+        self.adjustSize()
+        popup_size: QSize = self.sizeHint()
+        if popup_size.isValid():
+            self.resize(popup_size)
+        else:
+            popup_size = self.size()
+
+        button_top_left: QPoint = anchor_button.mapToGlobal(QPoint(0, 0))
+        button_global_rect: QRect = QRect(button_top_left, anchor_button.size())
+        toolbar_frame_rect: QRect = toolbar_widget.frameGeometry()
+
+        screen: QScreen | None = (
+            QApplication.screenAt(button_global_rect.center())
+            or toolbar_widget.screen()
+            or QApplication.primaryScreen()
+        )
+        screen_bounds: QRect = (
+            screen.geometry() if screen is not None else QRect(0, 0, 1920, 1080)
+        )
+
+        target_pos: QPoint = compute_left_anchored_popup_position(
+            button_global_rect=button_global_rect,
+            toolbar_frame_rect=toolbar_frame_rect,
+            popup_size=popup_size,
+            screen_bounds=screen_bounds,
+        )
+        self.move(target_pos)
+        self.show()
+        self.raise_()
+
+    def _on_slider_value_changed(self, value: int) -> None:
+        """Clamp slider ticks, refresh percentage readout, and emit ``opacity_changed``."""
+        clamped: int = max(0, min(100, int(value)))
+        self._opacity_percent = clamped
+        if self._opacity_value_label is not None:
+            self._opacity_value_label.setText(f"{clamped}%")
+        self.opacity_changed.emit(clamped)
+
+    def _on_hide_checkbox_toggled(self, checked: bool) -> None:
+        """Forward user visibility checkbox changes via ``hide_toggled``."""
+        self.hide_toggled.emit(bool(checked))
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Dismiss the popup cleanly on Escape."""
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            event.accept()
+            return
+        super().keyPressEvent(event)

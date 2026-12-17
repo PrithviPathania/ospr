@@ -36,8 +36,13 @@ from ospr.models import (
     FullscreenCrosshairStroke,
     StraightLineStroke,
 )
-from ospr.overlay import OverlayMode, ScreenDrawingOverlayWindow
-from ospr.toolbar import FloatingToolbarWindow
+from ospr.overlay import (
+    DisplayContext,
+    MarkingVisibilityState,
+    OverlayMode,
+    ScreenDrawingOverlayWindow,
+)
+from ospr.toolbar import FloatingToolbarWindow, ToolContextPopup
 from ospr.tools import (
     EraserTool,
     FullscreenCrosshairTool,
@@ -547,14 +552,29 @@ class TestGlobalHotkeyListener(OsprTestCase):
         self.assertEqual(defaults.toggle_ruler, keyboard.Key.f2)
         self.assertEqual(defaults.clear_all, keyboard.Key.f3)
         self.assertEqual(defaults.toggle_crosshair, keyboard.Key.f4)
+        self.assertEqual(defaults.toggle_hide_all, keyboard.Key.f5)
+        self.assertEqual(defaults.toggle_hide_pen, keyboard.Key.f6)
+        self.assertEqual(defaults.toggle_hide_ruler, keyboard.Key.f7)
+        self.assertEqual(defaults.toggle_hide_crosshair, keyboard.Key.f8)
         self.assertEqual(
             {f.name for f in dataclasses.fields(HotkeyBindings)},
-            {"toggle_drawing", "toggle_ruler", "clear_all", "toggle_crosshair"},
+            {
+                "toggle_drawing",
+                "toggle_ruler",
+                "clear_all",
+                "toggle_crosshair",
+                "toggle_hide_all",
+                "toggle_hide_pen",
+                "toggle_hide_ruler",
+                "toggle_hide_crosshair",
+            },
         )
 
-        # Duplicate keys rejected
+        # Duplicate keys rejected across all 8 bindings
         with self.assertRaises(ValueError):
             HotkeyBindings(toggle_drawing=keyboard.Key.f1, toggle_ruler=keyboard.Key.f1)
+        with self.assertRaises(ValueError):
+            HotkeyBindings(toggle_hide_all=keyboard.Key.f4)
 
     def test_daemon_thread_signals_only_and_never_stores_other_keys(self) -> None:
         created_listeners: list[_FakeDaemonListener] = []
@@ -570,6 +590,12 @@ class TestGlobalHotkeyListener(OsprTestCase):
         listener.toggle_ruler_mode_requested.connect(lambda: events.append("ruler"))
         listener.clear_canvas_requested.connect(lambda: events.append("clear"))
         listener.toggle_crosshair_mode_requested.connect(lambda: events.append("crosshair"))
+        listener.toggle_hide_all_requested.connect(lambda: events.append("hide_all"))
+        listener.toggle_hide_pen_requested.connect(lambda: events.append("hide_pen"))
+        listener.toggle_hide_ruler_requested.connect(lambda: events.append("hide_ruler"))
+        listener.toggle_hide_crosshair_requested.connect(
+            lambda: events.append("hide_crosshair")
+        )
 
         listener.start()
         try:
@@ -578,22 +604,41 @@ class TestGlobalHotkeyListener(OsprTestCase):
             thread = created_listeners[0]
             self.assertTrue(thread.daemon)
 
-            # Bound keys from background thread emit Qt signals
-            thread.simulate_key_from_thread(keyboard.Key.f1)
-            thread.simulate_key_from_thread(keyboard.Key.f2)
-            thread.simulate_key_from_thread(keyboard.Key.f3)
-            thread.simulate_key_from_thread(keyboard.Key.f4)
+            # Bound keys (F1-F8) from background thread emit Qt signals
+            for key in (
+                keyboard.Key.f1,
+                keyboard.Key.f2,
+                keyboard.Key.f3,
+                keyboard.Key.f4,
+                keyboard.Key.f5,
+                keyboard.Key.f6,
+                keyboard.Key.f7,
+                keyboard.Key.f8,
+            ):
+                thread.simulate_key_from_thread(key)
             self.qt_app.processEvents()
-            self.assertEqual(events, ["draw", "ruler", "clear", "crosshair"])
+            self.assertEqual(
+                events,
+                [
+                    "draw",
+                    "ruler",
+                    "clear",
+                    "crosshair",
+                    "hide_all",
+                    "hide_pen",
+                    "hide_ruler",
+                    "hide_crosshair",
+                ],
+            )
 
-            # Unbound / sensitive keys (letters, Ctrl+Z, F5, space) are ignored & NEVER stored
+            # Unbound / sensitive keys (letters, Ctrl+Z, F9, space) are ignored & NEVER stored
             secret_keys: list[Any] = [
                 keyboard.KeyCode.from_char("p"),
                 keyboard.KeyCode.from_char("a"),
                 keyboard.KeyCode.from_char("s"),
                 keyboard.KeyCode.from_char("z"),
                 keyboard.Key.ctrl_l,
-                keyboard.Key.f5,
+                keyboard.Key.f9,
                 keyboard.Key.space,
                 None,
             ]
@@ -601,7 +646,19 @@ class TestGlobalHotkeyListener(OsprTestCase):
                 thread.simulate_key_from_thread(key)
             self.qt_app.processEvents()
 
-            self.assertEqual(events, ["draw", "ruler", "clear", "crosshair"])
+            self.assertEqual(
+                events,
+                [
+                    "draw",
+                    "ruler",
+                    "clear",
+                    "crosshair",
+                    "hide_all",
+                    "hide_pen",
+                    "hide_ruler",
+                    "hide_crosshair",
+                ],
+            )
             # Verify no attribute on listener stores any pressed key
             for attr_value in listener.__dict__.values():
                 if isinstance(attr_value, (list, set, tuple, dict)):
@@ -777,7 +834,7 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
 class TestFloatingToolbarSvgIcons(OsprTestCase):
     """Tests for SVG toolbar icons, transparency, sizing, accessibility, and dragging."""
 
-    def test_all_nine_svg_assets_resolve_and_render_transparently(self) -> None:
+    def test_all_eleven_svg_assets_resolve_and_render_transparently(self) -> None:
         expected_svgs: tuple[str, ...] = (
             "dotsDragHandle.svg",
             "pointer.svg",
@@ -785,6 +842,8 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
             "ruler.svg",
             "crosshair.svg",
             "eraser.svg",
+            "eye.svg",
+            "eyeClosed.svg",
             "undo.svg",
             "redo.svg",
             "clear.svg",
@@ -834,13 +893,14 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
         handle_image = handle_pixmap.toImage()
         self.assertEqual(handle_image.pixelColor(0, 0).alpha(), 0)
 
-        # All 8 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
+        # All 9 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
         expected_buttons = (
             (toolbar.standby_button, "Pointer / Standby", "Standby"),
             (toolbar.draw_button, "Draw", "F1"),
             (toolbar.ruler_button, "Ruler", "F2"),
             (toolbar.crosshair_button, "Crosshair", "F4"),
             (toolbar.eraser_button, "Eraser", "Eraser"),
+            (toolbar.hide_all_button, "Hide All Markings", "F5"),
             (toolbar.undo_button, "Undo", "Undo"),
             (toolbar.redo_button, "Redo", "Redo"),
             (toolbar.clear_all_button, "Clear All", "F3"),
@@ -905,11 +965,13 @@ class TestToolbarDeselectionAndZOrder(OsprTestCase):
         self,
     ) -> tuple[OsprApplication, list[_FakeDaemonListener]]:
         fake_listeners: list[_FakeDaemonListener] = []
-        hotkey_listener = GlobalHotkeyListener(
-            listener_factory=lambda **kw: (
-                fake_listeners.append(_FakeDaemonListener(**kw)) or fake_listeners[-1]
-            )
-        )
+
+        def factory(**kw: Any) -> _FakeDaemonListener:
+            listener = _FakeDaemonListener(**kw)
+            fake_listeners.append(listener)
+            return listener
+
+        hotkey_listener = GlobalHotkeyListener(listener_factory=factory)
         app = OsprApplication(hotkey_listener=hotkey_listener)
         return app, fake_listeners
 
@@ -1210,6 +1272,463 @@ class TestToolbarDeselectionAndZOrder(OsprTestCase):
                 self.assertEqual(overlay.mode, OverlayMode.STANDBY)
         finally:
             app.global_hotkey_listener.stop()
+
+
+class TestCrosshairOpacityPopupAndLiveOpacity(OsprTestCase):
+    """Widget and integration tests for ADR 12 right-click opacity flyout and live opacity."""
+
+    def _create_app(self) -> OsprApplication:
+        hotkey_listener = GlobalHotkeyListener(
+            listener_factory=lambda **kw: _FakeDaemonListener(**kw)
+        )
+        return OsprApplication(hotkey_listener=hotkey_listener)
+
+    def test_right_click_opens_left_anchored_popup_without_toggling_tool(self) -> None:
+        app = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        self.addCleanup(toolbar.close)
+        self.addCleanup(overlay.close)
+
+        toolbar.move(400, 120)
+        toolbar.show()
+        self.qt_app.processEvents()
+
+        # In STANDBY mode, right-clicking crosshair_button opens popup without activating tool
+        self.assertIsNone(toolbar.active_tool)
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+        toolbar.crosshair_button.customContextMenuRequested.emit(QPoint(10, 10))
+        self.qt_app.processEvents()
+
+        popup: ToolContextPopup = toolbar.crosshair_context_popup
+        self.assertTrue(popup.isVisible())
+        self.assertIsNone(toolbar.active_tool)
+        self.assertFalse(toolbar.crosshair_button.isChecked())
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+        self.assertIsNotNone(popup.opacity_slider)
+        self.assertIsNotNone(popup.opacity_value_label)
+        assert popup.opacity_slider is not None
+        assert popup.opacity_value_label is not None
+        self.assertEqual(popup.opacity_slider.value(), 86)
+        self.assertEqual(popup.opacity_value_label.text(), "86%")
+        self.assertEqual(popup.opacity_slider.accessibleName(), "Crosshair Opacity")
+        self.assertTrue(popup.opacity_slider.hasTracking())
+        # Anchored to the left of the toolbar
+        self.assertLessEqual(popup.frameGeometry().right(), toolbar.frameGeometry().left())
+
+        # Pressing Escape dismisses popup cleanly
+        popup.keyPressEvent(
+            QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+        )
+        self.assertFalse(popup.isVisible())
+
+        # Works while another tool is active without altering active_tool
+        toolbar.draw_button.click()
+        self.assertEqual(toolbar.active_tool, ToolType.DRAW)
+        toolbar.crosshair_button.customContextMenuRequested.emit(QPoint(10, 10))
+        self.assertTrue(popup.isVisible())
+        self.assertEqual(toolbar.active_tool, ToolType.DRAW)
+        popup.hide()
+
+    def test_live_slider_updates_already_placed_crosshairs_without_mutating_history(
+        self,
+    ) -> None:
+        app = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        overlay.setWindowFlags(Qt.WindowType.Widget)
+        overlay.resize(400, 300)
+
+        # Place two crosshairs (one undone to also populate redo stack)
+        s1 = FullscreenCrosshairStroke(
+            center_point=QPoint(200, 150),
+            line_width=12,
+            screen_bounds=QRect(0, 0, 400, 300),
+        )
+        s2 = FullscreenCrosshairStroke(
+            center_point=QPoint(100, 100),
+            line_width=2,
+            screen_bounds=QRect(0, 0, 400, 300),
+        )
+        app.history.add_stroke(s1)
+        app.history.add_stroke(s2)
+        overlay.undo()
+        self.assertTrue(app.history.can_undo)
+        self.assertTrue(app.history.can_redo)
+        self.assertEqual(app.history.strokes, (s1,))
+
+        def max_crosshair_alpha() -> int:
+            # Sample strictly along the horizontal arm away from the vertical axis at x=200
+            img: QImage = overlay.grab().toImage()
+            return max(
+                img.pixelColor(x, 150).alpha()
+                for x in range(20, 160, 4)
+            )
+
+        alpha_default: int = max_crosshair_alpha()
+        self.assertGreater(alpha_default, 180)
+        self.assertLess(alpha_default, 240)
+
+        slider = toolbar.crosshair_context_popup.opacity_slider
+        label = toolbar.crosshair_context_popup.opacity_value_label
+        assert slider is not None and label is not None
+
+        # Lower slider to 30% -> already-placed crosshair immediately dims
+        slider.setValue(30)
+        self.assertEqual(overlay.crosshair_opacity, 30)
+        self.assertEqual(label.text(), "30%")
+        alpha_30: int = max_crosshair_alpha()
+        self.assertGreater(alpha_30, 40)
+        self.assertLess(alpha_30, alpha_default - 80)
+
+        # Lower slider to 0% -> already-placed crosshair becomes completely transparent
+        slider.setValue(0)
+        self.assertEqual(overlay.crosshair_opacity, 0)
+        self.assertEqual(label.text(), "0%")
+        self.assertEqual(max_crosshair_alpha(), 0)
+
+        # Raise slider to 100% -> already-placed crosshair reappears fully opaque
+        slider.setValue(100)
+        self.assertEqual(overlay.crosshair_opacity, 100)
+        self.assertEqual(label.text(), "100%")
+        alpha_100: int = max_crosshair_alpha()
+        self.assertEqual(alpha_100, 255)
+
+        # UndoRedoHistory (undo/redo stacks and stroke list) completely untouched!
+        self.assertTrue(app.history.can_undo)
+        self.assertTrue(app.history.can_redo)
+        self.assertEqual(app.history.undo_count, 1)
+        self.assertEqual(app.history.redo_count, 1)
+        self.assertEqual(app.history.strokes, (s1,))
+
+
+class TestMarkingVisibilityTogglesAndHotkeys(OsprTestCase):
+    """Widget and integration tests for ADR 13 visibility toggles, eye button, and F5-F8."""
+
+    def _create_app(
+        self,
+    ) -> tuple[OsprApplication, list[_FakeDaemonListener]]:
+        fake_listeners: list[_FakeDaemonListener] = []
+
+        def factory(**kw: Any) -> _FakeDaemonListener:
+            listener = _FakeDaemonListener(**kw)
+            fake_listeners.append(listener)
+            return listener
+
+        hotkey_listener = GlobalHotkeyListener(listener_factory=factory)
+        app = OsprApplication(hotkey_listener=hotkey_listener)
+        return app, fake_listeners
+
+    @staticmethod
+    def _has_painted_pixels(image: QImage, rect: QRect) -> bool:
+        for y in range(rect.top(), rect.top() + rect.height(), 2):
+            for x in range(rect.left(), rect.left() + rect.width(), 2):
+                if image.pixelColor(x, y).alpha() > 20:
+                    return True
+        return False
+
+    def test_right_click_checkboxes_and_eye_button_hide_unhide_non_destructively(
+        self,
+    ) -> None:
+        app, _ = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        overlay.setWindowFlags(Qt.WindowType.Widget)
+        overlay.resize(400, 300)
+        self.addCleanup(toolbar.close)
+        self.addCleanup(overlay.close)
+
+        # Three spatially separated categories: Pen (y=50), Ruler (y=150), Crosshair (y=250)
+        pen = StraightLineStroke(QPoint(40, 50), QPoint(180, 50))
+        ruler = AxisAlignedRulerStroke(QPoint(40, 150), QPoint(180, 150))
+        crosshair = FullscreenCrosshairStroke(
+            center_point=QPoint(320, 250),
+            line_width=6,
+            screen_bounds=QRect(0, 0, 400, 300),
+        )
+        for s in (pen, ruler, crosshair):
+            app.history.add_stroke(s)
+
+        pen_box = QRect(60, 42, 100, 16)
+        ruler_box = QRect(60, 142, 100, 16)
+        cross_box = QRect(60, 240, 100, 20)
+
+        # Initially all three categories render
+        img_all = overlay.grab().toImage()
+        self.assertTrue(self._has_painted_pixels(img_all, pen_box))
+        self.assertTrue(self._has_painted_pixels(img_all, ruler_box))
+        self.assertTrue(self._has_painted_pixels(img_all, cross_box))
+
+        # Right-click each tool button opens its popup without activating tool
+        for button, popup in (
+            (toolbar.draw_button, toolbar.draw_context_popup),
+            (toolbar.ruler_button, toolbar.ruler_context_popup),
+            (toolbar.crosshair_button, toolbar.crosshair_context_popup),
+        ):
+            button.customContextMenuRequested.emit(QPoint(8, 8))
+            self.assertTrue(popup.isVisible())
+            self.assertIsNone(toolbar.active_tool)
+
+        # Hide Pen via draw_context_popup checkbox
+        toolbar.draw_context_popup.hide_checkbox.setChecked(True)
+        img_no_pen = overlay.grab().toImage()
+        self.assertFalse(self._has_painted_pixels(img_no_pen, pen_box))
+        self.assertTrue(self._has_painted_pixels(img_no_pen, ruler_box))
+        self.assertTrue(self._has_painted_pixels(img_no_pen, cross_box))
+
+        # Hide Rulers via ruler_context_popup checkbox
+        toolbar.ruler_context_popup.hide_checkbox.setChecked(True)
+        img_no_pen_ruler = overlay.grab().toImage()
+        self.assertFalse(self._has_painted_pixels(img_no_pen_ruler, pen_box))
+        self.assertFalse(self._has_painted_pixels(img_no_pen_ruler, ruler_box))
+        self.assertTrue(self._has_painted_pixels(img_no_pen_ruler, cross_box))
+
+        # Click hide_all_button -> switches eyeClosed.svg, hides remaining crosshair,
+        # preserves active_tool & individual category flags
+        toolbar.draw_button.click()
+        self.assertEqual(toolbar.active_tool, ToolType.DRAW)
+        open_icon_img = toolbar.hide_all_button.icon().pixmap(QSize(28, 28)).toImage()
+
+        toolbar.hide_all_button.click()
+        self.assertTrue(toolbar.hide_all_button.isChecked())
+        self.assertEqual(toolbar.hide_all_button.accessibleName(), "Show All Markings")
+        self.assertIn("Markings hidden", toolbar.hide_all_button.toolTip())
+        self.assertEqual(toolbar.active_tool, ToolType.DRAW)
+        closed_icon_img = toolbar.hide_all_button.icon().pixmap(QSize(28, 28)).toImage()
+        self.assertNotEqual(open_icon_img, closed_icon_img)
+        self.assertTrue(toolbar.crosshair_context_popup.all_hidden_note_label.isVisible())
+
+        img_hidden_all = overlay.grab().toImage()
+        self.assertFalse(self._has_painted_pixels(img_hidden_all, pen_box))
+        self.assertFalse(self._has_painted_pixels(img_hidden_all, ruler_box))
+        self.assertFalse(self._has_painted_pixels(img_hidden_all, cross_box))
+
+        # Toggle Hide All back OFF -> restores prior per-category state (Pen & Ruler stay hidden, Crosshair returns)
+        toolbar.hide_all_button.click()
+        self.assertFalse(toolbar.hide_all_button.isChecked())
+        self.assertEqual(toolbar.hide_all_button.accessibleName(), "Hide All Markings")
+        self.assertEqual(
+            overlay.visibility,
+            MarkingVisibilityState(hide_all=False, hide_pen=True, hide_rulers=True),
+        )
+        img_restored = overlay.grab().toImage()
+        self.assertFalse(self._has_painted_pixels(img_restored, pen_box))
+        self.assertFalse(self._has_painted_pixels(img_restored, ruler_box))
+        self.assertTrue(self._has_painted_pixels(img_restored, cross_box))
+
+        # History was never mutated by any visibility toggle
+        self.assertEqual(app.history.strokes, (pen, ruler, crosshair))
+        self.assertEqual(app.history.undo_count, 3)
+
+    def test_f5_to_f8_hotkeys_eraser_skipping_and_auto_unhide_on_commit(self) -> None:
+        app, fake_listeners = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        overlay.resize(400, 300)
+
+        pen = StraightLineStroke(QPoint(50, 100), QPoint(150, 100))
+        crosshair = FullscreenCrosshairStroke(
+            center_point=QPoint(100, 100),
+            screen_bounds=QRect(0, 0, 400, 300),
+        )
+        app.history.add_stroke(pen)
+        app.history.add_stroke(crosshair)
+
+        app.global_hotkey_listener.start()
+        try:
+            thread = fake_listeners[0]
+
+            # F8 hides crosshairs and syncs popup checkbox
+            thread.simulate_key_from_thread(keyboard.Key.f8)
+            self.qt_app.processEvents()
+            self.assertTrue(overlay.visibility.hide_crosshairs)
+            self.assertTrue(toolbar.crosshair_context_popup.hide_checkbox.isChecked())
+
+            # Sweeping Eraser over (100, 100) erases visible pen but skips hidden crosshair
+            toolbar.eraser_button.click()
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(100, 100),
+                    QPointF(100, 100),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            overlay.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    QPointF(100, 100),
+                    QPointF(100, 100),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertEqual(app.history.strokes, (crosshair,))
+
+            # F5 toggles Hide All ON, F6 toggles Hide Pen ON, F7 toggles Hide Rulers ON
+            for key in (keyboard.Key.f5, keyboard.Key.f6, keyboard.Key.f7):
+                thread.simulate_key_from_thread(key)
+            self.qt_app.processEvents()
+            self.assertTrue(toolbar.hide_all_button.isChecked())
+            self.assertTrue(toolbar.draw_context_popup.hide_checkbox.isChecked())
+            self.assertTrue(toolbar.ruler_context_popup.hide_checkbox.isChecked())
+            self.assertTrue(toolbar.crosshair_context_popup.hide_checkbox.isChecked())
+
+            # Stamping a new crosshair auto-unhides hide_all and hide_crosshairs,
+            # while preserving hide_pen and hide_rulers!
+            toolbar.crosshair_button.click()
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(200, 150),
+                    QPointF(200, 150),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertFalse(overlay.visibility.hide_all)
+            self.assertFalse(overlay.visibility.hide_crosshairs)
+            self.assertTrue(overlay.visibility.hide_pen)
+            self.assertTrue(overlay.visibility.hide_rulers)
+            self.assertFalse(toolbar.hide_all_button.isChecked())
+            self.assertFalse(toolbar.crosshair_context_popup.hide_checkbox.isChecked())
+        finally:
+            app.global_hotkey_listener.stop()
+
+
+class TestSingleScreenCrosshairBounds(OsprTestCase):
+    """Widget and rendering tests for ADR 14 single-screen crosshair confinement."""
+
+    def test_dual_monitor_clipping_for_standard_wide_preview_and_eraser(self) -> None:
+        mon1 = QRect(0, 0, 400, 300)
+        mon2 = QRect(400, 0, 400, 300)
+
+        overlay = ScreenDrawingOverlayWindow()
+        overlay.setWindowFlags(Qt.WindowType.Widget)
+        overlay.resize(800, 300)
+
+        def fake_display_context(point: QPoint) -> DisplayContext:
+            bounds = mon1 if point.x() < 400 else mon2
+            return DisplayContext(screen=None, screen_bounds=bounds, device_pixel_ratio=1.0)
+
+        with patch.object(
+            overlay,
+            "_resolve_display_context",
+            side_effect=fake_display_context,
+        ):
+            overlay.set_active_tool(ToolType.CROSSHAIR)
+
+            # 1. Click standard 2px crosshair on Monitor 1 -> stores mon1 screen_bounds
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(200, 150),
+                    QPointF(200, 150),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertEqual(len(overlay.history.strokes), 1)
+            thin = overlay.history.strokes[0]
+            self.assertIsInstance(thin, FullscreenCrosshairStroke)
+            assert isinstance(thin, FullscreenCrosshairStroke)
+            self.assertEqual(thin.screen_bounds, mon1)
+
+            # 2. Zoom to max 3600px and hover on Monitor 1 -> preview stays strictly on Monitor 1
+            overlay.wheelEvent(_make_wheel_event(QPointF(360, 150), 120 * 25))
+            self.assertEqual(overlay.crosshair_tool.line_width, 3600)
+            img_preview: QImage = overlay.grab().toImage()
+            # Monitor 1 has purple preview; Monitor 2 has zero purple pixels (only <=1 interactive hit fill)
+            self.assertGreater(img_preview.pixelColor(200, 150).blue(), 100)
+            for y in range(0, 300, 15):
+                for x in range(400, 800, 15):
+                    px = img_preview.pixelColor(x, y)
+                    self.assertLessEqual(px.alpha(), 1, f"Preview leaked onto Mon2 at ({x},{y})")
+
+            # 3. Stamp 3600px crosshair on Monitor 1, return to STANDBY -> Monitor 2 alpha == 0 everywhere
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(360, 150),
+                    QPointF(360, 150),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            wide = overlay.history.strokes[1]
+            self.assertIsInstance(wide, FullscreenCrosshairStroke)
+            assert isinstance(wide, FullscreenCrosshairStroke)
+            self.assertEqual(wide.line_width, 3600)
+            self.assertEqual(wide.screen_bounds, mon1)
+
+            overlay.set_active_tool(None)  # STANDBY (alpha == 0 on untouched pixels)
+            img_committed: QImage = overlay.grab().toImage()
+            # Monitor 1 is painted right up to x=399
+            self.assertGreater(img_committed.pixelColor(399, 150).alpha(), 150)
+            # Every pixel on Monitor 2 (x=400..799) has alpha == 0
+            for y in range(0, 300, 5):
+                for x in range(400, 800, 5):
+                    self.assertEqual(
+                        img_committed.pixelColor(x, y).alpha(),
+                        0,
+                        f"Committed 3600px crosshair bled onto Mon2 at ({x},{y})",
+                    )
+
+            # 4. Sweeping Eraser across Monitor 2 does NOT erase Monitor 1's crosshairs
+            overlay.set_active_tool(ToolType.ERASER)
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(450, 150),
+                    QPointF(450, 150),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            overlay.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    QPointF(750, 150),
+                    QPointF(750, 150),
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            overlay.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    QPointF(750, 150),
+                    QPointF(750, 150),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertEqual(len(overlay.history.strokes), 2)
+
+            # 5. Live opacity + visibility toggle compose cleanly with clipped 3600px crosshair
+            overlay.set_active_tool(None)
+            default_alpha: int = overlay.grab().toImage().pixelColor(50, 50).alpha()
+            overlay.set_crosshair_opacity(30)
+            img_dim = overlay.grab().toImage()
+            dim_alpha: int = img_dim.pixelColor(50, 50).alpha()
+            self.assertGreater(dim_alpha, 40)
+            self.assertLess(dim_alpha, default_alpha - 60)
+            self.assertEqual(img_dim.pixelColor(400, 150).alpha(), 0)
+
+            overlay.set_hide_crosshairs(True)
+            img_hidden = overlay.grab().toImage()
+            self.assertEqual(img_hidden.pixelColor(50, 50).alpha(), 0)
+            self.assertEqual(img_hidden.pixelColor(200, 150).alpha(), 0)
+            self.assertEqual(img_hidden.pixelColor(400, 150).alpha(), 0)
 
 
 if __name__ == "__main__":
