@@ -557,7 +557,30 @@ class TestCrosshairLineZoomHeadless:
 
     def test_discrete_zoom_steps_line_widths_and_clamping(self) -> None:
         tool = FullscreenCrosshairTool()
-        assert tool.zoom_levels == (1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0)
+        expected_widths: tuple[int, ...] = (
+            2,
+            3,
+            4,
+            6,
+            8,
+            12,
+            16,
+            24,
+            32,
+            50,
+            72,
+            100,
+            150,
+            220,
+            320,
+            480,
+            720,
+            1080,
+            1600,
+            2400,
+            3600,
+        )
+        assert tool.zoom_levels == CROSSHAIR_ZOOM_LEVELS
         assert tool.zoom_factor == 1.0
         assert tool.line_width == 2
         assert tool.is_zoomed is False
@@ -568,7 +591,7 @@ class TestCrosshairLineZoomHeadless:
         assert tool.line_width == 2
         assert tool.pending_wheel_delta == 0
 
-        # Step up through all discrete zoom levels
+        # Step up through all discrete zoom levels (including 50px up to 3600px full-screen)
         seen_zooms: list[float] = [tool.zoom_factor]
         seen_widths: list[int] = [tool.line_width]
         for _ in range(len(CROSSHAIR_ZOOM_LEVELS) - 1):
@@ -576,20 +599,21 @@ class TestCrosshairLineZoomHeadless:
             seen_zooms.append(tool.zoom_factor)
             seen_widths.append(tool.line_width)
         assert tuple(seen_zooms) == CROSSHAIR_ZOOM_LEVELS
-        assert tuple(seen_widths) == (2, 3, 4, 6, 8, 12, 16, 24)
-        assert tool.zoom_factor == 12.0
-        assert tool.line_width == 24
+        assert tuple(seen_widths) == expected_widths
+        assert 50 in seen_widths
+        assert tool.zoom_factor == 1800.0
+        assert tool.line_width == 3600
         assert tool.is_zoomed is True
 
         # Scrolling up at max clamps cleanly and clears leftover delta so reverse is immediate
         assert tool.apply_wheel_delta(360) is False
-        assert tool.zoom_factor == 12.0
+        assert tool.zoom_factor == 1800.0
         assert tool.pending_wheel_delta == 0
 
         # Immediate reverse down one step
         assert tool.apply_wheel_delta(-120) is True
-        assert tool.zoom_factor == 8.0
-        assert tool.line_width == 16
+        assert tool.zoom_factor == 1200.0
+        assert tool.line_width == 2400
 
         # Step back down to 1.0x
         for _ in range(len(CROSSHAIR_ZOOM_LEVELS) - 2):
@@ -667,10 +691,19 @@ class TestCrosshairLineZoomHeadless:
         assert hud.right() < -20
         assert hud.bottom() < 1060
 
+        # At max 1800x (3600px full-screen), badge widens and stays clamped inside screen bounds
+        tool.set_zoom_index(len(CROSSHAIR_ZOOM_LEVELS) - 1)
+        assert tool.line_width == 3600
+        assert tool.format_zoom_badge() == "1800×  (3600px)"
+        assert tool.current_strip_padding() == 1808
+        max_hud = tool.hud_rect()
+        assert left_monitor.contains(max_hud)
+        assert max_hud.width() > hud.width()
+
         # clear_preview hides preview while preserving zoom_factor
         tool.clear_preview()
         assert tool.cursor_position is None
-        assert tool.zoom_factor == 12.0
+        assert tool.zoom_factor == 1800.0
         assert tool.hud_rect().isEmpty()
 
         # reset_zoom returns cleanly to 1.0x (2px)

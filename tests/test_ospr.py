@@ -425,6 +425,30 @@ class TestCrosshairCtrlScrollZoom(OsprTestCase):
         self.assertGreaterEqual(zoomed_thickness, 14)
         self.assertGreater(zoomed_thickness, base_thickness * 3)
 
+        # Scrolling to maximum zoom covers the entire overlay canvas cleanly
+        overlay_full = ScreenDrawingOverlayWindow()
+        overlay_full.setWindowFlags(Qt.WindowType.Widget)
+        overlay_full.resize(400, 300)
+        overlay_full.set_active_tool(ToolType.CROSSHAIR)
+        overlay_full.wheelEvent(_make_wheel_event(QPointF(200, 150), 120 * 25))
+        self.assertEqual(overlay_full.crosshair_tool.line_width, 3600)
+        overlay_full.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(200, 150),
+                QPointF(200, 150),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay_full.crosshair_tool.clear_preview()
+        img_full: QImage = overlay_full.grab().toImage()
+        for corner in (QPoint(5, 5), QPoint(394, 5), QPoint(5, 294), QPoint(394, 294)):
+            pixel = img_full.pixelColor(corner)
+            self.assertGreater(pixel.red(), 100)
+            self.assertGreater(pixel.blue(), 150)
+
 
 class TestEraserToolAndUndoRedoHistory(OsprTestCase):
     """Tests for EraserTool and Command-pattern UndoRedoHistory."""

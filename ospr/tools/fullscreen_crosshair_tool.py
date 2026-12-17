@@ -14,13 +14,37 @@ from ospr.models.fullscreen_crosshair_stroke import (
 )
 from ospr.tools.drawing_tool import DrawingTool
 
-CROSSHAIR_ZOOM_LEVELS: tuple[float, ...] = (1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0)
+CROSSHAIR_ZOOM_LEVELS: tuple[float, ...] = (
+    1.0,
+    1.5,
+    2.0,
+    3.0,
+    4.0,
+    6.0,
+    8.0,
+    12.0,
+    16.0,
+    25.0,
+    36.0,
+    50.0,
+    75.0,
+    110.0,
+    160.0,
+    240.0,
+    360.0,
+    540.0,
+    800.0,
+    1200.0,
+    1800.0,
+)
 BASE_CROSSHAIR_LINE_WIDTH: int = DEFAULT_CROSSHAIR_LINE_WIDTH
 DEFAULT_WHEEL_DELTA_PER_STEP: int = 120
 
 _DEFAULT_STRIP_PADDING: int = 12
 _STRIP_EXTRA_MARGIN: int = 8
-_HUD_WIDTH: int = 92
+_HUD_MIN_WIDTH: int = 92
+_HUD_CHAR_WIDTH_ESTIMATE: int = 8
+_HUD_HORIZONTAL_PADDING: int = 20
 _HUD_HEIGHT: int = 24
 _HUD_BASE_OFFSET: int = 18
 _HUD_SCREEN_MARGIN: int = 8
@@ -30,8 +54,9 @@ class FullscreenCrosshairTool(DrawingTool):
     """Displays a passive crosshair preview following the cursor and commits crosses on click.
 
     Holding ``Ctrl + Scroll`` scales the committed crosshair line thickness/dash size
-    through discrete steps from ``1×`` (``2 px``) up to ``12×`` (``24 px``) with a live
-    scaled preview and compact clamped zoom badge.
+    through discrete steps from ``1×`` (``2 px``) through ``25×`` (``50 px``) all the way
+    up to ``1800×`` (``3600 px``, full-screen coverage) with a live scaled preview and
+    compact clamped zoom badge.
     """
 
     def __init__(
@@ -230,6 +255,11 @@ class FullscreenCrosshairTool(DrawingTool):
         if self._cursor_position is None or not self.is_zoomed:
             return QRect()
 
+        badge_text: str = self.format_zoom_badge()
+        hud_width: int = max(
+            _HUD_MIN_WIDTH,
+            (len(badge_text) * _HUD_CHAR_WIDTH_ESTIMATE) + _HUD_HORIZONTAL_PADDING,
+        )
         offset: int = max(_HUD_BASE_OFFSET, (self.line_width // 2) + 12)
         bounds_left: int = self._screen_bounds.left()
         bounds_right: int = self._screen_bounds.left() + self._screen_bounds.width()
@@ -237,15 +267,15 @@ class FullscreenCrosshairTool(DrawingTool):
         bounds_bottom: int = self._screen_bounds.top() + self._screen_bounds.height()
 
         pill_x: int = self._cursor_position.x() + offset
-        if pill_x + _HUD_WIDTH > bounds_right - _HUD_SCREEN_MARGIN:
-            pill_x = self._cursor_position.x() - offset - _HUD_WIDTH
+        if pill_x + hud_width > bounds_right - _HUD_SCREEN_MARGIN:
+            pill_x = self._cursor_position.x() - offset - hud_width
 
         pill_y: int = self._cursor_position.y() + offset
         if pill_y + _HUD_HEIGHT > bounds_bottom - _HUD_SCREEN_MARGIN:
             pill_y = self._cursor_position.y() - offset - _HUD_HEIGHT
 
         min_left: int = bounds_left + _HUD_SCREEN_MARGIN
-        max_left: int = bounds_right - _HUD_SCREEN_MARGIN - _HUD_WIDTH
+        max_left: int = bounds_right - _HUD_SCREEN_MARGIN - hud_width
         if max_left >= min_left:
             pill_x = max(min_left, min(pill_x, max_left))
         else:
@@ -258,7 +288,7 @@ class FullscreenCrosshairTool(DrawingTool):
         else:
             pill_y = bounds_top
 
-        return QRect(pill_x, pill_y, _HUD_WIDTH, _HUD_HEIGHT)
+        return QRect(pill_x, pill_y, hud_width, _HUD_HEIGHT)
 
     def hud_dirty_rect(self, padding: int = _DEFAULT_STRIP_PADDING) -> QRect:
         """Return the padded dirty QRect covering the zoom badge HUD, or empty QRect."""
