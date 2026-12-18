@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtGui import QWindow
+from PySide6.QtWidgets import QApplication, QWidget
+from shiboken6 import Shiboken
 
 from ospr.history.undo_redo_history import UndoRedoHistory
 from ospr.hotkeys.global_hotkey_listener import GlobalHotkeyListener, HotkeyBindings
@@ -14,6 +18,33 @@ from ospr.overlay.screen_drawing_overlay_window import (
 )
 from ospr.toolbar.floating_toolbar_window import FloatingToolbarWindow
 from ospr.tools.drawing_tool import ToolType
+
+
+class _WindowStackingEventFilter(QObject):
+    """Re-synchronizes transient window ownership whenever a native handle is recreated."""
+
+    def __init__(
+        self,
+        on_handle_changed: Callable[[], None],
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._on_handle_changed: Callable[[], None] = on_handle_changed
+        self._is_shutting_down: bool = False
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Re-apply transient parent pairing when WinIdChange creates a new handle."""
+        event_type: QEvent.Type = event.type()
+        if event_type == QEvent.Type.Destroy:
+            self._is_shutting_down = True
+        elif (
+            event_type == QEvent.Type.WinIdChange
+            and not self._is_shutting_down
+            and isinstance(watched, QWidget)
+            and watched.testAttribute(Qt.WidgetAttribute.WA_WState_Created)
+        ):
+            self._on_handle_changed()
+        return super().eventFilter(watched, event)
 
 
 class OsprApplication:
@@ -29,7 +60,7 @@ class OsprApplication:
 
         Args:
             command_line_arguments: Optional command line argument list.
-            hotkey_bindings: Optional configurable global hotkey bindings (F1–F4).
+            hotkey_bindings: Optional configurable global hotkey bindings (F1–F8).
             hotkey_listener: Optional preconfigured GlobalHotkeyListener instance.
         """
         arguments: list[str] = (
@@ -55,7 +86,21 @@ class OsprApplication:
             else GlobalHotkeyListener(bindings=hotkey_bindings)
         )
 
+        self._window_stacking_filter: _WindowStackingEventFilter = (
+            _WindowStackingEventFilter(
+                on_handle_changed=self._sync_toolbar_transient_parent,
+                parent=self._floating_toolbar_window,
+            )
+        )
+        self._screen_drawing_overlay_window.installEventFilter(
+            self._window_stacking_filter
+        )
+        self._floating_toolbar_window.installEventFilter(
+            self._window_stacking_filter
+        )
+
         self._connect_windows()
+        self._sync_toolbar_transient_parent(ensure_handles=True)
         self._connect_hotkeys()
         self._qt_application.aboutToQuit.connect(self._global_hotkey_listener.stop)
 
@@ -74,19 +119,52 @@ class OsprApplication:
         self._floating_toolbar_window.clear_all_requested.connect(
             self._screen_drawing_overlay_window.clear_all
         )
+        self._floating_toolbar_window.crosshair_opacity_changed.connect(
+            self._screen_drawing_overlay_window.set_crosshair_opacity
+        )
+        self._screen_drawing_overlay_window.crosshair_opacity_changed.connect(
+            self._floating_toolbar_window.set_crosshair_opacity
+        )
+        self._floating_toolbar_window.hide_all_toggled.connect(
+            self._screen_drawing_overlay_window.set_hide_all
+        )
+        self._floating_toolbar_window.hide_pen_toggled.connect(
+            self._screen_drawing_overlay_window.set_hide_pen
+        )
+        self._floating_toolbar_window.hide_rulers_toggled.connect(
+            self._screen_drawing_overlay_window.set_hide_rulers
+        )
+        self._floating_toolbar_window.hide_crosshairs_toggled.connect(
+            self._screen_drawing_overlay_window.set_hide_crosshairs
+        )
+        self._screen_drawing_overlay_window.visibility_changed.connect(
+            self._floating_toolbar_window.set_visibility_state
+        )
         self._screen_drawing_overlay_window.history_state_changed.connect(
             self._floating_toolbar_window.set_history_state
         )
         self._screen_drawing_overlay_window.mode_changed.connect(
             self._on_overlay_mode_changed
         )
+        self._screen_drawing_overlay_window.interaction_activated.connect(
+            self._ensure_toolbar_on_top
+        )
+        self._screen_drawing_overlay_window.display_geometry_changed.connect(
+            self._ensure_toolbar_on_top
+        )
         self._floating_toolbar_window.set_history_state(
             can_undo=self._history.can_undo,
             can_redo=self._history.can_redo,
         )
+        self._floating_toolbar_window.set_crosshair_opacity(
+            self._screen_drawing_overlay_window.crosshair_opacity
+        )
+        self._floating_toolbar_window.set_visibility_state(
+            self._screen_drawing_overlay_window.visibility
+        )
 
     def _connect_hotkeys(self) -> None:
-        """Wire GlobalHotkeyListener Qt signals (F1–F4 only) to UI actions."""
+        """Wire GlobalHotkeyListener Qt signals (F1–F8 only) to UI actions."""
         self._global_hotkey_listener.toggle_drawing_mode_requested.connect(
             self._toggle_drawing_tool
         )
@@ -98,6 +176,18 @@ class OsprApplication:
         )
         self._global_hotkey_listener.toggle_crosshair_mode_requested.connect(
             self._toggle_crosshair_tool
+        )
+        self._global_hotkey_listener.toggle_hide_all_requested.connect(
+            self._screen_drawing_overlay_window.toggle_hide_all
+        )
+        self._global_hotkey_listener.toggle_hide_pen_requested.connect(
+            self._screen_drawing_overlay_window.toggle_hide_pen
+        )
+        self._global_hotkey_listener.toggle_hide_ruler_requested.connect(
+            self._screen_drawing_overlay_window.toggle_hide_rulers
+        )
+        self._global_hotkey_listener.toggle_hide_crosshair_requested.connect(
+            self._screen_drawing_overlay_window.toggle_hide_crosshairs
         )
 
     def _toggle_drawing_tool(self) -> None:
@@ -112,13 +202,37 @@ class OsprApplication:
         """Toggle Crosshair mode via the floating toolbar so UI and overlay stay synchronized."""
         self._floating_toolbar_window.toggle_tool(ToolType.CROSSHAIR)
 
-    def _on_overlay_mode_changed(self, mode: OverlayMode) -> None:
-        """Keep the floating toolbar stacked above the overlay when interactive."""
-        if (
-            mode is OverlayMode.INTERACTIVE
-            and self._floating_toolbar_window.isVisible()
+    def _sync_toolbar_transient_parent(self, *, ensure_handles: bool = False) -> None:
+        """Attach the toolbar's QWindow to the overlay's QWindow without widget parenting."""
+        if not (
+            Shiboken.isValid(self._screen_drawing_overlay_window)
+            and Shiboken.isValid(self._floating_toolbar_window)
         ):
+            return
+
+        if ensure_handles:
+            self._screen_drawing_overlay_window.winId()
+            self._floating_toolbar_window.winId()
+
+        overlay_handle: QWindow | None = (
+            self._screen_drawing_overlay_window.windowHandle()
+        )
+        toolbar_handle: QWindow | None = self._floating_toolbar_window.windowHandle()
+        if (
+            overlay_handle is not None
+            and toolbar_handle is not None
+            and toolbar_handle.transientParent() is not overlay_handle
+        ):
+            toolbar_handle.setTransientParent(overlay_handle)
+
+    def _ensure_toolbar_on_top(self) -> None:
+        """Raise the floating toolbar above the overlay without stealing keyboard focus."""
+        if self._floating_toolbar_window.isVisible():
             self._floating_toolbar_window.raise_()
+
+    def _on_overlay_mode_changed(self, _mode: OverlayMode) -> None:
+        """Keep the floating toolbar stacked above the overlay across mode transitions."""
+        self._ensure_toolbar_on_top()
 
     @property
     def history(self) -> UndoRedoHistory:
@@ -153,9 +267,10 @@ class OsprApplication:
         """
         self._global_hotkey_listener.start()
         try:
+            self._sync_toolbar_transient_parent(ensure_handles=True)
             self._screen_drawing_overlay_window.show()
             self._floating_toolbar_window.show()
-            self._floating_toolbar_window.raise_()
+            self._ensure_toolbar_on_top()
             return self._qt_application.exec()
         finally:
             self._global_hotkey_listener.stop()

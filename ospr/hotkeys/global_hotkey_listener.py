@@ -15,22 +15,32 @@ from PySide6.QtCore import QObject, Signal
 class HotkeyBindings:
     """Configurable global key bindings for OSPR actions.
 
-    Strictly covers only Toggle Drawing (F1), Toggle Ruler (F2), Clear All (F3),
-    and Toggle Crosshair (F4). Undo and Redo are intentionally never bound to hotkeys.
+    Strictly covers only the eight configured function keys:
+    Toggle Drawing (F1), Toggle Ruler (F2), Clear All (F3), Toggle Crosshair (F4),
+    Toggle Hide All Markings (F5), Toggle Hide Pen (F6), Toggle Hide Rulers (F7),
+    and Toggle Hide Crosshairs (F8). Undo and Redo are intentionally never bound.
     """
 
     toggle_drawing: keyboard.Key = keyboard.Key.f1
     toggle_ruler: keyboard.Key = keyboard.Key.f2
     clear_all: keyboard.Key = keyboard.Key.f3
     toggle_crosshair: keyboard.Key = keyboard.Key.f4
+    toggle_hide_all: keyboard.Key = keyboard.Key.f5
+    toggle_hide_pen: keyboard.Key = keyboard.Key.f6
+    toggle_hide_ruler: keyboard.Key = keyboard.Key.f7
+    toggle_hide_crosshair: keyboard.Key = keyboard.Key.f8
 
     def __post_init__(self) -> None:
-        """Validate that all four configured hotkeys are distinct."""
+        """Validate that all eight configured hotkeys are distinct."""
         configured_keys: tuple[keyboard.Key, ...] = (
             self.toggle_drawing,
             self.toggle_ruler,
             self.clear_all,
             self.toggle_crosshair,
+            self.toggle_hide_all,
+            self.toggle_hide_pen,
+            self.toggle_hide_ruler,
+            self.toggle_hide_crosshair,
         )
         if len(set(configured_keys)) != len(configured_keys):
             raise ValueError("All configured HotkeyBindings keys must be distinct.")
@@ -41,7 +51,7 @@ class GlobalHotkeyListener(QObject):
 
     Security & Privacy Contract:
         - Communicates with the Qt UI strictly through typed Qt signals.
-        - Matches ONLY the four configured keys in ``HotkeyBindings``.
+        - Matches ONLY the eight configured keys in ``HotkeyBindings``.
         - Immediately ignores and NEVER stores, caches, logs, or forwards any other key.
         - Never registers Undo or Redo hotkeys.
     """
@@ -50,6 +60,10 @@ class GlobalHotkeyListener(QObject):
     toggle_ruler_mode_requested: Signal = Signal()
     clear_canvas_requested: Signal = Signal()
     toggle_crosshair_mode_requested: Signal = Signal()
+    toggle_hide_all_requested: Signal = Signal()
+    toggle_hide_pen_requested: Signal = Signal()
+    toggle_hide_ruler_requested: Signal = Signal()
+    toggle_hide_crosshair_requested: Signal = Signal()
 
     def __init__(
         self,
@@ -60,7 +74,7 @@ class GlobalHotkeyListener(QObject):
         """Initialize the global hotkey listener.
 
         Args:
-            bindings: Optional configurable HotkeyBindings (defaults to F1–F4).
+            bindings: Optional configurable HotkeyBindings (defaults to F1–F8).
             parent_object: Optional parent QObject.
             listener_factory: Optional factory for creating the pynput keyboard
                 listener (defaults to ``pynput.keyboard.Listener``).
@@ -92,7 +106,7 @@ class GlobalHotkeyListener(QObject):
         return self._listener
 
     def _handle_key_press(self, key: keyboard.Key | keyboard.KeyCode | None) -> None:
-        """Dispatch Qt signals exclusively for the four configured hotkeys.
+        """Dispatch Qt signals exclusively for the eight configured hotkeys.
 
         Any key not matching ``HotkeyBindings`` is ignored immediately and is
         never stored or inspected.
@@ -105,6 +119,14 @@ class GlobalHotkeyListener(QObject):
             self.clear_canvas_requested.emit()
         elif key == self._bindings.toggle_crosshair:
             self.toggle_crosshair_mode_requested.emit()
+        elif key == self._bindings.toggle_hide_all:
+            self.toggle_hide_all_requested.emit()
+        elif key == self._bindings.toggle_hide_pen:
+            self.toggle_hide_pen_requested.emit()
+        elif key == self._bindings.toggle_hide_ruler:
+            self.toggle_hide_ruler_requested.emit()
+        elif key == self._bindings.toggle_hide_crosshair:
+            self.toggle_hide_crosshair_requested.emit()
 
     def start(self) -> None:
         """Start the pynput keyboard listener on a daemon thread."""

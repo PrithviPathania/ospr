@@ -11,8 +11,9 @@ OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and 
 - **Transparent Click-Through Overlay**: Covers the full virtual desktop across single or multi-monitor setups and passes mouse events straight through to underlying applications while in Standby mode.
 - **Freehand & 45°-Snapped Straight Lines (`Draw`)**: Smooth quadratic-Bezier freehand strokes, or hold `Shift` to snap straight lines to 45° increments.
 - **Axis-Aligned Physical-Pixel Ruler (`Ruler`)**: Click-drag to draw a horizontal ruler (or hold `Shift` for vertical) with dashed edge guides and a live clamped HUD displaying line length and distances to screen edges in **physical pixels** (`logical px × devicePixelRatio`).
-- **Full-Screen Crosshair (`Crosshair`)**: Passive dotted cursor guide that commits persistent horizontal and vertical alignment lines on click.
-- **Radius-Based Eraser (`Eraser`)**: Click or drag to sweep away any stroke—including committed full-screen crosshairs—with segment interpolation.
+- **Full-Screen Crosshair (`Crosshair`)**: Passive dotted cursor guide confined strictly to the clicked display monitor on multi-monitor setups, committing persistent horizontal and vertical alignment lines on click with **`Ctrl + Scroll`** (`1×`–`1800×`, `2 px`–`3600 px` up to full-screen coverage) line-size scaling, a live width preview badge, and a right-click **`0`–`100%` live opacity slider** (updates already-placed crosshairs immediately).
+- **Non-Destructive Visibility Toggles (`F5`–`F8`)**: Temporarily hide or show all markings via the toolbar Eye button (`F5`) or hide **Pen** (`F6`), **Rulers** (`F7`), and **Crosshairs** (`F8`) individually via left-anchored right-click menus—without mutating Undo/Redo history; hidden strokes are skipped by the Eraser.
+- **Radius-Based Eraser (`Eraser`)**: Click or drag to sweep away any visible stroke—including committed crosshairs on the active display—with segment interpolation.
 - **Command-Pattern Undo / Redo**: Reversible history for drawing, batch erasing, and Clear All.
 
 ## Installation
@@ -65,7 +66,7 @@ pytest -v
 
 ## Hotkeys
 
-OSPR listens globally for **only four configurable hotkeys** (`F1`–`F4`) on a background daemon thread via `pynput`. All other keystrokes are ignored immediately and are never stored or logged.
+OSPR listens globally for **only eight configurable hotkeys** (`F1`–`F8`) on a background daemon thread via `pynput`. All other keystrokes are ignored immediately and are never stored or logged.
 
 | Hotkey / Modifier | Scope | Action |
 | :--- | :--- | :--- |
@@ -73,38 +74,105 @@ OSPR listens globally for **only four configurable hotkeys** (`F1`–`F4`) on a 
 | **`F2`** | Global | Toggle **Ruler** mode (press again to return to Standby / click-through) |
 | **`F3`** | Global | **Clear All** strokes on the canvas (undoable via the toolbar Undo button) |
 | **`F4`** | Global | Toggle **Full-Screen Crosshair** mode (press again to return to Standby) |
+| **`F5`** | Global | Toggle **Hide All Markings** (non-destructive; preserves per-category visibility and Undo/Redo history) |
+| **`F6`** | Global | Toggle **Hide Pen** (hides/shows freehand and straight-line strokes) |
+| **`F7`** | Global | Toggle **Hide Rulers** (hides/shows axis-aligned ruler strokes) |
+| **`F8`** | Global | Toggle **Hide Crosshairs** (hides/shows committed crosshair strokes) |
 | **`Shift`** *(held)* | While dragging in **Draw** | Snap straight line to the nearest **45°** angle |
 | **`Shift`** *(held)* | While dragging in **Ruler** | Switch ruler orientation from **horizontal** to **vertical** (supports mid-drag toggling) |
+| **`Ctrl + Scroll`** *(or `⌘ / Ctrl + Scroll` on macOS)* | While in **Crosshair** | Scale committed crosshair line size up/down (`1×`–`1800×`, `2 px`–`3600 px` up to full-screen coverage); resets to `1×` (`2 px`) when leaving Crosshair mode |
 
-> **Note on Undo / Redo:** By design, **Undo** and **Redo** have no keyboard shortcuts (`Ctrl+Z` / `Ctrl+Y` are intentionally unbound) and are triggered exclusively by clicking the Undo (`↶`) and Redo (`↷`) buttons on the floating toolbar. This avoids conflicting with shortcuts in underlying applications.
+> **Note on Undo / Redo:** By design, **Undo** and **Redo** have no keyboard shortcuts (`Ctrl+Z` / `Ctrl+Y` are intentionally unbound) and are triggered exclusively by clicking the **Undo** and **Redo** buttons on the floating toolbar. This avoids conflicting with shortcuts in underlying applications.
 
 ## Toolbar Usage
 
 When OSPR launches, a frameless, always-on-top **Floating Toolbar** appears along the right edge of your primary screen.
 
-- **Move the toolbar**: Click and drag anywhere on the toolbar background or top `⋮⋮` drag handle.
+- **Move the toolbar**: Click and drag anywhere on the toolbar background or top drag handle.
 - **Standby vs. Interactive mode**:
-  - When **no tool button is checked**, the overlay is in **Standby** mode and completely click-through so you can interact normally with other windows while annotations remain visible.
-  - Clicking any tool button (or pressing `F1`, `F2`, or `F4`) activates that tool and switches the overlay into **Interactive** mode. Tool buttons are mutually exclusive; clicking the active tool button again returns the overlay to Standby.
+  - When **Pointer / Standby** is active (checked with a neutral slate highlight and no drawing tool selected), the overlay is in **Standby** mode and completely click-through so you can interact normally with other windows while annotations remain visible.
+  - Clicking any tool button (or pressing `F1`, `F2`, or `F4`) activates that tool and switches the overlay into **Interactive** mode. To return to Standby from the toolbar, either click the **Pointer / Standby** button or click the currently active tool button again.
 
 | Button | Tool / Action | Description |
 | :---: | :--- | :--- |
-| `⋮⋮` | Drag Handle | Drag to reposition the floating toolbar anywhere on screen. |
-| `✎` | **Draw** (`F1`) | Click-drag for smooth freehand drawing; hold `Shift` for 45°-snapped straight lines. |
-| `📏` | **Ruler** (`F2`) | Click-drag a horizontal ruler; hold `Shift` for vertical. Live HUD reports `Length`, `Left`/`Right` (or `Top`/`Bottom`) distances in physical pixels. |
-| `✛` | **Crosshair** (`F4`) | Displays a passive dotted full-screen crosshair following the cursor; click to stamp a persistent crosshair. |
-| `⌫` | **Eraser** | Click or drag over any stroke (freehand, straight line, ruler, or crosshair) to erase it as a single undoable action. |
-| `↶` | **Undo** | Reverts the last draw, erase batch, or Clear All action. Dimmed when unavailable. |
-| `↷` | **Redo** | Reapplies the last undone action. Automatically cleared when any new action starts. |
-| `🗑` | **Clear All** (`F3`) | Clears all strokes on the canvas as a single undoable command. |
+| <img src="ospr/assets/dotsDragHandle.svg" alt="Drag Handle" width="20" height="20" /> | Drag Handle | Drag to reposition the floating toolbar anywhere on screen. |
+| <img src="ospr/assets/pointer.svg" alt="Pointer / Standby" width="20" height="20" /> | **Pointer / Standby** | Deselects any active tool and returns the overlay to click-through Standby mode. Highlighted in neutral slate whenever Standby is active. |
+| <img src="ospr/assets/draw.svg" alt="Draw" width="20" height="20" /> | **Draw** (`F1`) | Click-drag for smooth freehand drawing; hold `Shift` for 45°-snapped straight lines. **Right-click** to open the **Hide Pen (`F6`)** menu. |
+| <img src="ospr/assets/ruler.svg" alt="Ruler" width="20" height="20" /> | **Ruler** (`F2`) | Click-drag a horizontal ruler; hold `Shift` for vertical. Live HUD reports `Length`, `Left`/`Right` (or `Top`/`Bottom`) distances in physical pixels. **Right-click** to open the **Hide Rulers (`F7`)** menu. |
+| <img src="ospr/assets/crosshair.svg" alt="Crosshair" width="20" height="20" /> | **Crosshair** (`F4`) | Displays a passive dotted crosshair confined strictly to the hovered/clicked display; hold `Ctrl + Scroll` to scale stamped line thickness (`2 px`–`3600 px`) and click to stamp. **Right-click** for the **`0`–`100%` live opacity slider** (updates already-placed crosshairs immediately) and **Hide Crosshairs (`F8`)** checkbox. |
+| <img src="ospr/assets/eraser.svg" alt="Eraser" width="20" height="20" /> | **Eraser** | Click or drag over any visible stroke (freehand, straight line, ruler, or crosshair on the active display) to erase it as a single undoable action. Hidden markings are never erased. |
+| <img src="ospr/assets/eye.svg" alt="Hide All Markings" width="20" height="20" /> | **Hide All Markings** (`F5`) | Non-destructively hides or restores all markings on screen (switches between open-eye and closed-eye icons) without affecting active tool selection, per-category hide flags, or Undo/Redo history. |
+| <img src="ospr/assets/undo.svg" alt="Undo" width="20" height="20" /> | **Undo** | Reverts the last draw, erase batch, or Clear All action. Dimmed when unavailable. |
+| <img src="ospr/assets/redo.svg" alt="Redo" width="20" height="20" /> | **Redo** | Reapplies the last undone action. Automatically cleared when any new action starts. |
+| <img src="ospr/assets/clear.svg" alt="Clear All" width="20" height="20" /> | **Clear All** (`F3`) | Clears all strokes on the canvas as a single undoable command. |
+
+## App Guide
+
+Every feature below is shown rendered directly with OSPR's overlay, floating toolbar, and right-click flyout popups over a synthetic calibration grid.
+
+### 1. Floating Toolbar & Click-Through Standby
+
+Drag the top handle (or toolbar background) to place the palette anywhere on screen. When **Pointer / Standby** is highlighted in slate, the canvas is completely click-through while your annotations stay visible; clicking any tool (or pressing `F1`, `F2`, or `F4`) switches into Interactive mode, and clicking the active tool again (or clicking **Pointer / Standby**) returns to Standby. **Undo** and **Redo** remain dimmed whenever their respective history stacks are empty.
+
+![OSPR Floating Toolbar overview showing Standby mode, Interactive mode with enabled Undo/Redo, and Hide All active state](docs/images/guide/01-floating-toolbar-overview.png)
+
+### 2. Freehand Pen & 45°-Snapped Straight Lines (`F1`)
+
+Select **Draw** (`F1`) and click-drag to sketch smooth quadratic-Bezier freehand strokes. Hold **`Shift`** while dragging—including mid-drag toggling—to snap crisp straight lines to the nearest 45° angle (`0°`, `±45°`, `±90°`, `±135°`, `180°`).
+
+![OSPR Draw tool demonstrating smooth red quadratic-Bezier freehand strokes alongside amber Shift-snapped 45-degree straight lines](docs/images/guide/02-draw-freehand-and-straight-lines.png)
+
+### 3. Axis-Aligned Physical-Pixel Ruler (`F2`)
+
+Select **Ruler** (`F2`) and click-drag to measure horizontal spans, or hold **`Shift`** (even mid-drag) to switch to vertical orientation. Dashed guide lines extend to the active monitor's edges while the clamped HUD reports **`Length`** and **`Left`/`Right`** (or **`Top`/`Bottom`**) distances in **physical pixels** (`logical px × devicePixelRatio`).
+
+![OSPR Axis-Aligned Ruler showing horizontal drag with Left/Right guides and Shift vertical drag with Top/Bottom guides and physical-pixel HUD pills](docs/images/guide/03-ruler-horizontal-and-vertical.png)
+
+### 4. Full-Screen Crosshair & `Ctrl + Scroll` Zoom (`F4`)
+
+Select **Crosshair** (`F4`) for a passive dotted cursor guide that stamps persistent alignment lines on left-click. Hold **`Ctrl + Scroll`** (`⌘ / Ctrl + Scroll` on macOS) to step line thickness across 21 discrete levels from **`1×` (`2 px`)** through **`25×` (`50 px`)** up to **`1800×` (`3600 px` full-screen coverage)** with a live scaled preview and clamped zoom HUD pill. Leaving Crosshair mode or returning to Standby automatically resets zoom to `1×` (`2 px`).
+
+![OSPR Full-Screen Crosshair comparing standard 1x (2 px) guide on the left with Ctrl+Scroll zoomed 25x (50 px) lines and zoom HUD badge on the right](docs/images/guide/04-crosshair-standard-and-zoom.png)
+
+### 5. Right-Click Flyout Menus & Live Crosshair Opacity
+
+Right-click **Crosshair**, **Draw**, or **Ruler** on the toolbar to open a frameless, left-anchored flyout menu (which automatically flips to the right near the left screen edge) without changing your active tool or Standby mode; press `Esc` or click outside to dismiss.
+
+- **Crosshair right-click menu**: Adjust the **`0`–`100%` Crosshair Opacity** slider (default `86%`) to dim or brighten **both already-placed crosshairs and the live cursor preview in real time** without mutating Undo/Redo history, or toggle **Hide Crosshairs (`F8`)**.
+- **Draw & Ruler right-click menus**: Toggle **Hide Pen (`F6`)** and **Hide Rulers (`F7`)** independently.
+
+![OSPR right-click flyout menus comparing 30% live crosshair opacity over the grid versus 100% opaque, alongside Crosshair, Draw, and Ruler flyout popups](docs/images/guide/05-right-click-flyout-and-opacity.png)
+
+### 6. Non-Destructive Marking Visibility Toggles (`F5`–`F8`)
+
+Temporarily declutter your screen without losing any annotations or history:
+
+- **Selective category hiding (`F6` / `F7` / `F8` or right-click checkboxes)**: Hide **Pen**, **Rulers**, or **Crosshairs** individually while keeping other categories visible.
+- **Hide All Markings (`F5` or toolbar Eye button)**: Switches between the open-eye and purple closed-eye icons to hide every marking at once while preserving your active tool, individual category flags, and Undo/Redo stacks. While Hide All is active, right-click menus display a muted *"All markings hidden (F5)"* note.
+- **Smart safety**: The Eraser skips hidden strokes so you never delete invisible markings by accident, and committing a new stroke in a hidden category automatically unhides that category (and Hide All) so your new stroke is immediately visible.
+
+![OSPR non-destructive visibility toggles progression: All Markings Visible, Selective Hide (F8) hiding crosshairs only, and Hide All (F5) with purple closed-eye button and preserved Undo history](docs/images/guide/06-visibility-toggles-hide-all-and-selective.png)
+
+### 7. Multi-Monitor Single-Screen Crosshair Bounds
+
+On multi-monitor setups, passive crosshair previews, stamped crosshairs (from `2 px` standard lines up to `3600 px` full-screen bands), and Eraser hit-testing are strictly confined to the display where the crosshair was placed—leaving adjacent monitors completely untouched with zero pixel bleed across monitor seams.
+
+![OSPR dual-monitor synthetic grid showing 2 px, 50 px, and 3600 px crosshairs stamped on Monitor 1 clipped cleanly at the Monitor 1 / Monitor 2 seam with zero bleed](docs/images/guide/07-single-screen-crosshair-bounds.png)
+
+### 8. Radius-Based Eraser & Undo / Redo History (`F3`)
+
+Select **Eraser** to display a dashed red `18 px` hit-radius ring around the pointer. Click or drag across any visible stroke—freehand curves, straight lines, rulers, or crosshairs on the active monitor—to sweep them away as a **single undoable batch**. Click **Undo** or **Redo** on the toolbar (intentionally button-only so `Ctrl+Z`/`Ctrl+Y` stay free for underlying apps), or press **`F3`** / **Clear All** to clear the canvas as one reversible command.
+
+![OSPR Eraser workflow showing the 18 px dashed red cursor ring sweeping across mixed strokes on the left and the cleanly erased canvas ready for single-click Undo on the right](docs/images/guide/08-eraser-and-undo-redo.png)
 
 ## Platform Caveats
 
 ### macOS
-- **Accessibility Permission Required**: `pynput` requires macOS Accessibility permission to listen for global hotkeys (`F1`–`F4`). Grant permission under **System Settings → Privacy & Security → Accessibility** for the terminal application or Python binary running OSPR, then restart OSPR. Without this permission, global hotkeys will not trigger (toolbar buttons remain usable).
+- **Accessibility Permission Required**: `pynput` requires macOS Accessibility permission to listen for global hotkeys (`F1`–`F8`). Grant permission under **System Settings → Privacy & Security → Accessibility** for the terminal application or Python binary running OSPR, then restart OSPR. Without this permission, global hotkeys will not trigger (toolbar buttons remain usable).
+- **Crosshair Zoom Modifier**: Both `⌘ + Scroll` (Qt's default `ControlModifier` on macOS) and physical `Ctrl + Scroll` (`MetaModifier`) scale crosshair line size.
 
 ### Linux (Wayland & X11)
-- **Wayland Is Not Supported by `pynput`**: `pynput` relies on X11 (`Xlib` / `XRecord`) for global keyboard hooks and **does not work on Wayland**. Under a Wayland session, global hotkeys (`F1`–`F4`) will not function and frameless always-on-top overlay positioning may also be restricted by the compositor. For full functionality on Linux, run OSPR in an **X11** session (or operate tools directly through the floating toolbar where supported).
+- **Wayland Is Not Supported by `pynput`**: `pynput` relies on X11 (`Xlib` / `XRecord`) for global keyboard hooks and **does not work on Wayland**. Under a Wayland session, global hotkeys (`F1`–`F8`) will not function and frameless always-on-top overlay positioning may also be restricted by the compositor. For full functionality on Linux, run OSPR in an **X11** session (or operate tools directly through the floating toolbar where supported).
 
 ### Windows
 - **Native Click-Through**: OSPR uses `user32.dll` (`WS_EX_TRANSPARENT`) to toggle click-through cleanly without stealing window focus or flickering.

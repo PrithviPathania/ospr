@@ -6,6 +6,7 @@ import ctypes
 import math
 import sys
 from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, Signal
@@ -20,6 +21,7 @@ from PySide6.QtGui import (
     QPen,
     QScreen,
     QShowEvent,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -32,7 +34,13 @@ from ospr.models.straight_line_stroke import StraightLineStroke
 from ospr.models.stroke import Stroke
 from ospr.tools.drawing_tool import ToolType
 from ospr.tools.eraser_tool import EraserTool
-from ospr.tools.fullscreen_crosshair_tool import FullscreenCrosshairTool
+from ospr.tools.fullscreen_crosshair_tool import (
+    CROSSHAIR_COMMITTED_MAX_ALPHA,
+    DEFAULT_CROSSHAIR_OPACITY,
+    DEFAULT_WHEEL_DELTA_PER_STEP,
+    FullscreenCrosshairTool,
+    opacity_percent_to_alpha,
+)
 from ospr.tools.ruler_tool import RulerTool
 
 _GWL_EXSTYLE: int = -20
@@ -46,6 +54,73 @@ _SWP_FRAMECHANGED: int = 0x0020
 
 _DIRTY_RECT_PADDING: int = 12
 _ERASER_SEARCH_RADIUS: float = 18.0
+
+
+@dataclass(frozen=True, slots=True)
+class DisplayContext:
+    """Resolved active display metadata for overlay tools."""
+
+    screen: QScreen | None
+    screen_bounds: QRect
+    device_pixel_ratio: float
+
+
+@dataclass(frozen=True, slots=True)
+class MarkingVisibilityState:
+    """Immutable visibility mask for non-destructive marking hiding (ADR 13).
+
+    ``hide_all`` acts as a master mask without overwriting the per-category flags so
+    toggling Hide All off reliably restores each category's previous visibility state.
+    """
+
+    hide_all: bool = False
+    hide_pen: bool = False
+    hide_rulers: bool = False
+    hide_crosshairs: bool = False
+
+    def is_stroke_visible(self, stroke: Stroke) -> bool:
+        """Return True if ``stroke`` should currently be rendered and erasable."""
+        if self.hide_all:
+            return False
+        if isinstance(stroke, (FreehandStroke, StraightLineStroke)):
+            return not self.hide_pen
+        if isinstance(stroke, AxisAlignedRulerStroke):
+            return not self.hide_rulers
+        if isinstance(stroke, FullscreenCrosshairStroke):
+            return not self.hide_crosshairs
+        return True
+
+    def unhidden_for_stroke(self, stroke: Stroke) -> MarkingVisibilityState:
+        """Return a visibility state ensuring a newly committed ``stroke`` is visible.
+
+        Clears ``hide_all`` (if set) and clears only the category flag matching ``stroke``,
+        leaving unrelated category hide flags intact.
+        """
+        new_hide_all: bool = False
+        new_hide_pen: bool = self.hide_pen
+        new_hide_rulers: bool = self.hide_rulers
+        new_hide_crosshairs: bool = self.hide_crosshairs
+
+        if isinstance(stroke, (FreehandStroke, StraightLineStroke)):
+            new_hide_pen = False
+        elif isinstance(stroke, AxisAlignedRulerStroke):
+            new_hide_rulers = False
+        elif isinstance(stroke, FullscreenCrosshairStroke):
+            new_hide_crosshairs = False
+
+        if (
+            new_hide_all == self.hide_all
+            and new_hide_pen == self.hide_pen
+            and new_hide_rulers == self.hide_rulers
+            and new_hide_crosshairs == self.hide_crosshairs
+        ):
+            return self
+        return MarkingVisibilityState(
+            hide_all=new_hide_all,
+            hide_pen=new_hide_pen,
+            hide_rulers=new_hide_rulers,
+            hide_crosshairs=new_hide_crosshairs,
+        )
 
 
 class OverlayMode(Enum):
@@ -129,6 +204,10 @@ class ScreenDrawingOverlayWindow(QWidget):
 
     mode_changed: Signal = Signal(object)
     history_state_changed: Signal = Signal(bool, bool)
+    interaction_activated: Signal = Signal()
+    display_geometry_changed: Signal = Signal()
+    crosshair_opacity_changed: Signal = Signal(int)
+    visibility_changed: Signal = Signal(object)
 
     def __init__(
         self,
@@ -156,6 +235,8 @@ class ScreenDrawingOverlayWindow(QWidget):
         )
         self._mode: OverlayMode = OverlayMode.STANDBY
         self._active_tool: ToolType | None = None
+        self._crosshair_opacity: int = DEFAULT_CROSSHAIR_OPACITY
+        self._visibility: MarkingVisibilityState = MarkingVisibilityState()
 
         self._is_dragging: bool = False
         self._shift_pressed: bool = False
@@ -179,6 +260,7 @@ class ScreenDrawingOverlayWindow(QWidget):
             on_strokes_removed=self._repaint_strokes,
             on_command_committed=self._on_eraser_command_committed,
             on_redo_cleared=self._emit_history_state,
+            is_stroke_visible=self._is_stroke_visible,
         )
 
         self._pen_freehand: QPen = QPen(
@@ -201,7 +283,15 @@ class ScreenDrawingOverlayWindow(QWidget):
             Qt.PenCapStyle.SquareCap,
         )
         self._pen_crosshair: QPen = QPen(
-            QColor(168, 85, 247, 220),
+            QColor(
+                168,
+                85,
+                247,
+                opacity_percent_to_alpha(
+                    self._crosshair_opacity,
+                    CROSSHAIR_COMMITTED_MAX_ALPHA,
+                ),
+            ),
             2,
             Qt.PenStyle.DashLine,
         )
@@ -260,6 +350,120 @@ class ScreenDrawingOverlayWindow(QWidget):
         """Return whether the Shift modifier is currently active."""
         return self._shift_pressed
 
+    @property
+    def crosshair_opacity(self) -> int:
+        """Return the live crosshair opacity percentage (``0..100``)."""
+        return self._crosshair_opacity
+
+    @property
+    def visibility(self) -> MarkingVisibilityState:
+        """Return the current immutable MarkingVisibilityState."""
+        return self._visibility
+
+    def _is_stroke_visible(self, stroke: Stroke) -> bool:
+        """Evaluate visibility against the current immutable ``MarkingVisibilityState``."""
+        return self._visibility.is_stroke_visible(stroke)
+
+    def set_crosshair_opacity(self, opacity_percent: int) -> None:
+        """Update opacity live for all placed, previewed, and future crosshairs.
+
+        Never mutates ``UndoRedoHistory`` or clears the redo stack.
+        """
+        clamped: int = max(0, min(100, int(opacity_percent)))
+        if clamped == self._crosshair_opacity:
+            return
+
+        self._crosshair_opacity = clamped
+        crosshair_color: QColor = self._pen_crosshair.color()
+        crosshair_color.setAlpha(
+            opacity_percent_to_alpha(clamped, CROSSHAIR_COMMITTED_MAX_ALPHA)
+        )
+        self._pen_crosshair.setColor(crosshair_color)
+        self._crosshair_tool.set_opacity(clamped)
+        self.crosshair_opacity_changed.emit(clamped)
+
+        visible_crosshairs: list[Stroke] = [
+            stroke
+            for stroke in self._history.strokes
+            if isinstance(stroke, FullscreenCrosshairStroke)
+            and self._visibility.is_stroke_visible(stroke)
+        ]
+        if visible_crosshairs:
+            self._repaint_strokes(visible_crosshairs)
+
+        if (
+            self._mode is OverlayMode.INTERACTIVE
+            and self._active_tool is ToolType.CROSSHAIR
+            and self._crosshair_tool.cursor_position is not None
+        ):
+            current_pos: QPoint = self._crosshair_tool.cursor_position
+            current_padding: int = self._crosshair_tool.current_strip_padding(
+                _DIRTY_RECT_PADDING
+            )
+            current_bounds: QRect = self._crosshair_tool.screen_bounds
+            self._repaint_crosshair_preview(
+                None,
+                _DIRTY_RECT_PADDING,
+                QRect(),
+                current_pos,
+                current_padding,
+                QRect(),
+                previous_bounds=None,
+                new_bounds=current_bounds,
+            )
+
+    def set_visibility(self, visibility: MarkingVisibilityState) -> None:
+        """Update non-destructive marking visibility and repaint affected strokes only.
+
+        Never mutates ``UndoRedoHistory`` or clears the redo stack.
+        """
+        if visibility == self._visibility:
+            return
+
+        previous: MarkingVisibilityState = self._visibility
+        self._visibility = visibility
+        self.visibility_changed.emit(self._visibility)
+
+        changed_strokes: list[Stroke] = [
+            stroke
+            for stroke in self._history.strokes
+            if previous.is_stroke_visible(stroke) != visibility.is_stroke_visible(stroke)
+        ]
+        if changed_strokes:
+            self._repaint_strokes(changed_strokes)
+
+    def set_hide_all(self, hidden: bool) -> None:
+        """Set the global Hide All Markings flag without overwriting category flags."""
+        self.set_visibility(replace(self._visibility, hide_all=bool(hidden)))
+
+    def set_hide_pen(self, hidden: bool) -> None:
+        """Set whether Pen strokes (freehand and straight lines) are hidden."""
+        self.set_visibility(replace(self._visibility, hide_pen=bool(hidden)))
+
+    def set_hide_rulers(self, hidden: bool) -> None:
+        """Set whether Ruler strokes are hidden."""
+        self.set_visibility(replace(self._visibility, hide_rulers=bool(hidden)))
+
+    def set_hide_crosshairs(self, hidden: bool) -> None:
+        """Set whether committed Crosshair strokes are hidden."""
+        self.set_visibility(replace(self._visibility, hide_crosshairs=bool(hidden)))
+
+    def toggle_hide_all(self) -> None:
+        """Toggle the global Hide All Markings mask."""
+        self.set_hide_all(not self._visibility.hide_all)
+
+    def toggle_hide_pen(self) -> None:
+        """Toggle visibility of Pen strokes (freehand and straight lines)."""
+        self.set_hide_pen(not self._visibility.hide_pen)
+
+    def toggle_hide_rulers(self) -> None:
+        """Toggle visibility of Ruler strokes."""
+        self.set_hide_rulers(not self._visibility.hide_rulers)
+
+    def toggle_hide_crosshairs(self) -> None:
+        """Toggle visibility of committed Crosshair strokes."""
+        self.set_hide_crosshairs(not self._visibility.hide_crosshairs)
+
     def _configure_virtual_desktop_geometry(self) -> None:
         """Size and position the overlay to span the entire virtual desktop across all monitors."""
         screens: list[QScreen] = QApplication.screens()
@@ -290,14 +494,16 @@ class ScreenDrawingOverlayWindow(QWidget):
             screen.geometryChanged.connect(self._on_screen_geometry_changed)
         self._configure_virtual_desktop_geometry()
         self.update()
+        self.display_geometry_changed.emit()
 
     def _on_screen_geometry_changed(self, _geometry: QRect) -> None:
         """Recompute virtual desktop geometry when an existing display changes resolution."""
         self._configure_virtual_desktop_geometry()
         self.update()
+        self.display_geometry_changed.emit()
 
-    def _update_ruler_display_context(self, reference_point: QPoint) -> None:
-        """Resolve per-monitor screen bounds and HiDPI devicePixelRatio for RulerTool."""
+    def _resolve_display_context(self, reference_point: QPoint) -> DisplayContext:
+        """Resolve active QScreen, overlay-local screen bounds, and HiDPI devicePixelRatio."""
         global_point: QPoint = self.mapToGlobal(reference_point)
         screen: QScreen | None = QApplication.screenAt(global_point)
         if screen is None:
@@ -317,16 +523,92 @@ class ScreenDrawingOverlayWindow(QWidget):
                 screen_dpr: float = float(screen.devicePixelRatio())
                 if screen_dpr <= 0.0:
                     screen_dpr = float(self.devicePixelRatioF())
-                self._ruler_tool.set_display_context(
+                return DisplayContext(
+                    screen=screen,
                     screen_bounds=screen_local,
                     device_pixel_ratio=screen_dpr if screen_dpr > 0.0 else 1.0,
                 )
-                return
 
         widget_dpr: float = float(self.devicePixelRatioF())
-        self._ruler_tool.set_display_context(
+        return DisplayContext(
+            screen=screen,
             screen_bounds=self.rect(),
             device_pixel_ratio=widget_dpr if widget_dpr > 0.0 else 1.0,
+        )
+
+    def _update_ruler_display_context(self, reference_point: QPoint) -> None:
+        """Resolve per-monitor screen bounds and HiDPI devicePixelRatio for RulerTool."""
+        context: DisplayContext = self._resolve_display_context(reference_point)
+        self._ruler_tool.set_display_context(
+            screen_bounds=context.screen_bounds,
+            device_pixel_ratio=context.device_pixel_ratio,
+        )
+
+    def _update_crosshair_display_context(
+        self,
+        reference_point: QPoint,
+    ) -> DisplayContext:
+        """Resolve per-monitor bounds for FullscreenCrosshairTool's zoom badge HUD."""
+        context: DisplayContext = self._resolve_display_context(reference_point)
+        self._crosshair_tool.set_display_context(
+            context.screen_bounds,
+            context.device_pixel_ratio,
+        )
+        return context
+
+    def _repaint_crosshair_preview(
+        self,
+        previous_pos: QPoint | None,
+        previous_padding: int,
+        previous_hud: QRect,
+        new_pos: QPoint | None,
+        new_padding: int,
+        new_hud: QRect,
+        *,
+        previous_bounds: QRect | None = None,
+        new_bounds: QRect | None = None,
+    ) -> None:
+        """Invalidate previous and current monitor-scoped crosshair strips and zoom HUD."""
+        canvas_width: int = self.width()
+        canvas_height: int = self.height()
+
+        if previous_pos is not None:
+            for strip in FullscreenCrosshairTool.dirty_rects_for_point(
+                previous_pos,
+                canvas_width,
+                canvas_height,
+                previous_padding,
+                screen_bounds=previous_bounds,
+            ):
+                if not strip.isEmpty():
+                    self.update(strip)
+
+        if new_pos is not None:
+            for strip in FullscreenCrosshairTool.dirty_rects_for_point(
+                new_pos,
+                canvas_width,
+                canvas_height,
+                new_padding,
+                screen_bounds=new_bounds,
+            ):
+                if not strip.isEmpty():
+                    self.update(strip)
+
+        hud_dirty: QRect = QRect()
+        if not previous_hud.isEmpty():
+            hud_dirty = previous_hud
+        if not new_hud.isEmpty():
+            hud_dirty = new_hud if hud_dirty.isEmpty() else hud_dirty.united(new_hud)
+        if not hud_dirty.isEmpty():
+            self.update(hud_dirty)
+
+    @staticmethod
+    def _is_crosshair_zoom_modifier(modifiers: Qt.KeyboardModifier) -> bool:
+        """Return True when the Ctrl zoom modifier is held (supports macOS physical Ctrl)."""
+        if bool(modifiers & Qt.KeyboardModifier.ControlModifier):
+            return True
+        return sys.platform == "darwin" and bool(
+            modifiers & Qt.KeyboardModifier.MetaModifier
         )
 
     def showEvent(self, event: QShowEvent) -> None:
@@ -346,9 +628,15 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._mode = mode
         is_standby: bool = mode is OverlayMode.STANDBY
         if is_standby:
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
+                _DIRTY_RECT_PADDING
+            )
             self._cancel_active_gesture()
+            self._crosshair_tool.reset_zoom()
             self._crosshair_tool.clear_preview()
             self._eraser_tool.clear_preview()
+            if not previous_hud.isEmpty():
+                self.update(previous_hud)
 
         self._apply_click_through_state(is_standby)
         self.mode_changed.emit(self._mode)
@@ -372,7 +660,10 @@ class ScreenDrawingOverlayWindow(QWidget):
             tool: The selected ToolType, or None to enter STANDBY mode.
         """
         previous_tool: ToolType | None = self._active_tool
+        previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
         self._cancel_active_gesture()
+        if tool is not ToolType.CROSSHAIR:
+            self._crosshair_tool.reset_zoom()
         self._crosshair_tool.clear_preview()
         self._eraser_tool.clear_preview()
         self._active_tool = tool
@@ -386,9 +677,13 @@ class ScreenDrawingOverlayWindow(QWidget):
             local_cursor: QPoint = self.mapFromGlobal(QCursor.pos())
             if self.rect().contains(local_cursor):
                 if tool is ToolType.CROSSHAIR:
+                    self._update_crosshair_display_context(local_cursor)
                     self._crosshair_tool.handle_mouse_move(local_cursor)
                 elif tool is ToolType.ERASER:
                     self._eraser_tool.handle_mouse_move(local_cursor)
+
+        if not previous_hud.isEmpty():
+            self.update(previous_hud)
 
         if previous_tool in (ToolType.CROSSHAIR, ToolType.ERASER) or tool in (
             ToolType.CROSSHAIR,
@@ -405,9 +700,16 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._eraser_tool.cancel()
 
     def _commit_stroke(self, stroke: Stroke) -> None:
-        """Commit a newly created stroke via AddStrokeCommand and emit history state."""
+        """Commit a newly created stroke, auto-unhide its category if hidden, and repaint."""
         self._history.add_stroke(stroke)
         self._emit_history_state()
+
+        updated_visibility: MarkingVisibilityState = (
+            self._visibility.unhidden_for_stroke(stroke)
+        )
+        if updated_visibility != self._visibility:
+            self.set_visibility(updated_visibility)
+
         self._repaint_strokes((stroke,))
 
     def _on_eraser_command_committed(self, _command: EraseStrokesCommand) -> None:
@@ -496,6 +798,8 @@ class ScreenDrawingOverlayWindow(QWidget):
         if isinstance(stroke, AxisAlignedRulerStroke):
             return self._line_dirty_rect(stroke.start_point, stroke.end_point)
         if isinstance(stroke, FullscreenCrosshairStroke):
+            if stroke.screen_bounds is not None:
+                return QRect(stroke.screen_bounds)
             return None
         return None
 
@@ -507,16 +811,23 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         for stroke in strokes:
             if isinstance(stroke, FullscreenCrosshairStroke):
+                strip_padding: int = FullscreenCrosshairTool.strip_padding_for_width(
+                    stroke.line_width,
+                    _DIRTY_RECT_PADDING,
+                )
                 horizontal_strip, vertical_strip = (
                     FullscreenCrosshairTool.dirty_rects_for_point(
                         stroke.center_point,
                         canvas_width,
                         canvas_height,
-                        _DIRTY_RECT_PADDING,
+                        strip_padding,
+                        screen_bounds=stroke.screen_bounds,
                     )
                 )
-                self.update(horizontal_strip)
-                self.update(vertical_strip)
+                if not horizontal_strip.isEmpty():
+                    self.update(horizontal_strip)
+                if not vertical_strip.isEmpty():
+                    self.update(vertical_strip)
                 continue
             bounds: QRect | None = self._stroke_bounding_rect(stroke)
             if bounds is None:
@@ -632,19 +943,74 @@ class ScreenDrawingOverlayWindow(QWidget):
             return
         super().keyReleaseEvent(event)
 
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        """Scale crosshair line size via Ctrl+Scroll exclusively in interactive Crosshair mode."""
+        if (
+            self._mode is not OverlayMode.INTERACTIVE
+            or self._active_tool is not ToolType.CROSSHAIR
+            or not self._is_crosshair_zoom_modifier(event.modifiers())
+        ):
+            super().wheelEvent(event)
+            return
+
+        position: QPoint = event.position().toPoint()
+        self._raw_cursor_position = position
+        previous_pos: QPoint | None = self._crosshair_tool.cursor_position
+        previous_bounds: QRect = self._crosshair_tool.screen_bounds
+        previous_padding: int = self._crosshair_tool.current_strip_padding(
+            _DIRTY_RECT_PADDING
+        )
+        previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+
+        self._update_crosshair_display_context(position)
+        new_bounds: QRect = self._crosshair_tool.screen_bounds
+        self._crosshair_tool.handle_mouse_move(position)
+        step_delta: int = int(
+            getattr(QWheelEvent, "DefaultDeltasPerStep", DEFAULT_WHEEL_DELTA_PER_STEP)
+        )
+        self._crosshair_tool.apply_wheel_delta(
+            event.angleDelta().y(),
+            step_delta=step_delta,
+        )
+
+        new_padding: int = self._crosshair_tool.current_strip_padding(
+            _DIRTY_RECT_PADDING
+        )
+        new_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+        self._repaint_crosshair_preview(
+            previous_pos,
+            previous_padding,
+            previous_hud,
+            position,
+            new_padding,
+            new_hud,
+            previous_bounds=previous_bounds,
+            new_bounds=new_bounds,
+        )
+        event.accept()
+
     def leaveEvent(self, event: QEvent) -> None:
         """Clear passive cursor previews when the pointer leaves the overlay window."""
         if self._active_tool is ToolType.CROSSHAIR:
             previous_pos: QPoint | None = self._crosshair_tool.cursor_position
+            previous_bounds: QRect = self._crosshair_tool.screen_bounds
+            previous_padding: int = self._crosshair_tool.current_strip_padding(
+                _DIRTY_RECT_PADDING
+            )
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
+                _DIRTY_RECT_PADDING
+            )
             self._crosshair_tool.clear_preview()
-            if previous_pos is not None:
-                for strip in FullscreenCrosshairTool.dirty_rects_for_point(
-                    previous_pos,
-                    self.width(),
-                    self.height(),
-                    _DIRTY_RECT_PADDING,
-                ):
-                    self.update(strip)
+            self._repaint_crosshair_preview(
+                previous_pos,
+                previous_padding,
+                previous_hud,
+                None,
+                _DIRTY_RECT_PADDING,
+                QRect(),
+                previous_bounds=previous_bounds,
+                new_bounds=None,
+            )
         elif self._active_tool is ToolType.ERASER:
             previous_pos = self._eraser_tool.cursor_position
             self._eraser_tool.clear_preview()
@@ -655,11 +1021,24 @@ class ScreenDrawingOverlayWindow(QWidget):
                 self.update(dirty_rect)
         super().leaveEvent(event)
 
+    def changeEvent(self, event: QEvent) -> None:
+        """Notify listeners when the overlay becomes active so the toolbar stays above it."""
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.Type.ActivationChange
+            and self.isActiveWindow()
+        ):
+            self.interaction_activated.emit()
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         """Handle mouse press events by delegating to the active tool."""
+        if self._mode is not OverlayMode.INTERACTIVE:
+            return
+
+        self.interaction_activated.emit()
+
         if (
-            self._mode is not OverlayMode.INTERACTIVE
-            or self._active_tool is None
+            self._active_tool is None
             or event.button() != Qt.MouseButton.LeftButton
         ):
             return
@@ -687,7 +1066,28 @@ class ScreenDrawingOverlayWindow(QWidget):
             return
 
         if self._active_tool is ToolType.CROSSHAIR:
+            previous_pos: QPoint | None = self._crosshair_tool.cursor_position
+            previous_bounds: QRect = self._crosshair_tool.screen_bounds
+            previous_padding: int = self._crosshair_tool.current_strip_padding(
+                _DIRTY_RECT_PADDING
+            )
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
+                _DIRTY_RECT_PADDING
+            )
+            self._update_crosshair_display_context(position)
+            new_bounds: QRect = self._crosshair_tool.screen_bounds
             self._crosshair_tool.handle_mouse_press(position)
+            new_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+            self._repaint_crosshair_preview(
+                previous_pos,
+                previous_padding,
+                previous_hud,
+                position,
+                previous_padding,
+                new_hud,
+                previous_bounds=previous_bounds,
+                new_bounds=new_bounds,
+            )
             event.accept()
             return
 
@@ -745,22 +1145,27 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         if self._active_tool is ToolType.CROSSHAIR:
             previous_pos: QPoint | None = self._crosshair_tool.cursor_position
+            previous_bounds: QRect = self._crosshair_tool.screen_bounds
+            strip_padding: int = self._crosshair_tool.current_strip_padding(
+                _DIRTY_RECT_PADDING
+            )
+            previous_hud: QRect = self._crosshair_tool.hud_dirty_rect(
+                _DIRTY_RECT_PADDING
+            )
+            self._update_crosshair_display_context(raw_position)
+            new_bounds: QRect = self._crosshair_tool.screen_bounds
             self._crosshair_tool.handle_mouse_move(raw_position)
-            if previous_pos is not None:
-                for strip in FullscreenCrosshairTool.dirty_rects_for_point(
-                    previous_pos,
-                    self.width(),
-                    self.height(),
-                    _DIRTY_RECT_PADDING,
-                ):
-                    self.update(strip)
-            for strip in FullscreenCrosshairTool.dirty_rects_for_point(
+            new_hud: QRect = self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+            self._repaint_crosshair_preview(
+                previous_pos,
+                strip_padding,
+                previous_hud,
                 raw_position,
-                self.width(),
-                self.height(),
-                _DIRTY_RECT_PADDING,
-            ):
-                self.update(strip)
+                strip_padding,
+                new_hud,
+                previous_bounds=previous_bounds,
+                new_bounds=new_bounds,
+            )
             event.accept()
             return
 
@@ -899,13 +1304,10 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._active_freehand_path = QPainterPath()
 
         if committed_stroke is not None:
-            self._history.add_stroke(committed_stroke)
-            self._emit_history_state()
+            self._commit_stroke(committed_stroke)
 
         if dirty_rect is not None and not dirty_rect.isEmpty():
             self.update(dirty_rect)
-        elif committed_stroke is not None:
-            self._repaint_strokes((committed_stroke,))
 
         event.accept()
 
@@ -925,8 +1327,11 @@ class ScreenDrawingOverlayWindow(QWidget):
         canvas_width: int = self.width()
         canvas_height: int = self.height()
 
-        # 1. Render committed strokes intersecting the dirty rect
+        # 1. Render visible committed strokes intersecting the dirty rect
         for stroke in self._history.strokes:
+            if not self._visibility.is_stroke_visible(stroke):
+                continue
+
             bounds: QRect | None = self._stroke_bounding_rect(stroke)
             if bounds is not None and not bounds.intersects(dirty_rect):
                 continue
@@ -941,10 +1346,40 @@ class ScreenDrawingOverlayWindow(QWidget):
                 painter.setPen(self._pen_ruler)
                 painter.drawLine(stroke.start_point, stroke.end_point)
             elif isinstance(stroke, FullscreenCrosshairStroke):
-                painter.setPen(self._pen_crosshair)
-                center: QPoint = stroke.center_point
-                painter.drawLine(0, center.y(), canvas_width, center.y())
-                painter.drawLine(center.x(), 0, center.x(), canvas_height)
+                if self._pen_crosshair.color().alpha() <= 0:
+                    continue
+                crosshair_bounds: QRect = (
+                    stroke.screen_bounds
+                    if stroke.screen_bounds is not None
+                    else QRect(0, 0, canvas_width, canvas_height)
+                )
+                painter.save()
+                try:
+                    painter.setClipRect(
+                        crosshair_bounds,
+                        Qt.ClipOperation.IntersectClip,
+                    )
+                    if stroke.line_width == self._pen_crosshair.width():
+                        painter.setPen(self._pen_crosshair)
+                    else:
+                        scaled_pen: QPen = QPen(self._pen_crosshair)
+                        scaled_pen.setWidth(stroke.line_width)
+                        painter.setPen(scaled_pen)
+                    center: QPoint = stroke.center_point
+                    painter.drawLine(
+                        crosshair_bounds.left(),
+                        center.y(),
+                        crosshair_bounds.left() + crosshair_bounds.width(),
+                        center.y(),
+                    )
+                    painter.drawLine(
+                        center.x(),
+                        crosshair_bounds.top(),
+                        center.x(),
+                        crosshair_bounds.top() + crosshair_bounds.height(),
+                    )
+                finally:
+                    painter.restore()
 
         # 2. Render active tool preview
         if self._mode is OverlayMode.INTERACTIVE and self._active_tool is not None:
