@@ -4,6 +4,8 @@
 
 # OSPR (On Screen Pen Ruler)
 
+[![CI](https://github.com/PrithviPathania/ospr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/PrithviPathania/ospr/actions/workflows/ci.yml)
+
 OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and pixel-measurement overlay built with **PySide6** and **pynput**. It provides a click-through full-virtual-desktop transparent canvas paired with a draggable floating toolbar for quick annotations, 45° straight lines, HiDPI physical-pixel ruler measurements, and full-screen crosshair guides.
 
 ## Features
