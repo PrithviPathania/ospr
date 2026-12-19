@@ -181,11 +181,16 @@ jobs:
 
           cd "${RUNNER_TEMP}"
           "${VENV_DIR}/bin/python" -c '
+          import importlib.metadata
           import importlib.util
           import ospr
           import ospr.history
 
-          assert ospr.__version__ == "0.1.0", ospr.__version__
+          expected_version = importlib.metadata.version("ospr")
+          assert expected_version, "Installed package version is empty"
+          assert ospr.__version__ == expected_version, (
+              f"ospr.__version__ ({ospr.__version__!r}) != package metadata ({expected_version!r})"
+          )
           assert importlib.util.find_spec("tests") is None, "tests should not be installed"
           '
           test -x "${VENV_DIR}/bin/ospr"

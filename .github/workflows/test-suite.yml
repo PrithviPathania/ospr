@@ -60,21 +60,21 @@ jobs:
         if: inputs.suite == 'headless' && runner.os == 'Linux'
         env:
           QT_QPA_PLATFORM: offscreen
-        run: xvfb-run -a pytest tests/test_headless.py -v
+        run: xvfb-run -a pytest -v -m "not gui"
 
       - name: Run headless tests (Windows / macOS)
         if: inputs.suite == 'headless' && runner.os != 'Linux'
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest tests/test_headless.py -v
+        run: pytest -v -m "not gui"
 
       - name: Run GUI & integration tests (Windows)
         if: inputs.suite == 'gui' && runner.os == 'Windows'
-        run: pytest tests/test_ospr.py -v
+        run: pytest -v -m "gui"
 
       - name: Run GUI & integration tests under Xvfb (Linux)
         if: inputs.suite == 'gui' && runner.os == 'Linux'
-        run: xvfb-run -a pytest tests/test_ospr.py -v
+        run: xvfb-run -a pytest -v -m "gui"
 
       # Headless macOS runners lack an Accessibility-granted desktop session
       # for live OS-level keyboard hooks, so only os_hook tests are deselected.
@@ -82,4 +82,4 @@ jobs:
         if: inputs.suite == 'gui' && runner.os == 'macOS'
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest tests/test_ospr.py -v -m "not os_hook"
+        run: pytest -v -m "gui and not os_hook"

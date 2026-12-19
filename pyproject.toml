@@ -65,8 +65,10 @@ only-include = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+addopts = ["--strict-markers"]
 markers = [
-    "os_hook: tests that start a real OS-level global keyboard hook via pynput",
+    "gui: tests requiring a Qt display or event loop",
+    "os_hook: tests requiring live OS-level keyboard hooks (pynput)",
 ]
 
 [tool.ruff]

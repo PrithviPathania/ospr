@@ -52,6 +52,8 @@ from ospr.tools import (
     ToolType,
 )
 
+pytestmark = pytest.mark.gui
+
 
 class _FakeDaemonListener(threading.Thread):
     """Test double mimicking pynput.keyboard.Listener as a threading.Thread."""
