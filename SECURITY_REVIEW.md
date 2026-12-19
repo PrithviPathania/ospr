@@ -1,6 +1,6 @@
 # OSPR Security Review
 
-**Scope:** Entire OSPR codebase (`ospr/` package, `tests/`, and `run.py`) and pinned runtime dependencies in `requirements.txt` (`PySide6==6.12.0`, `pynput==1.8.2`).  
+**Scope:** Entire OSPR codebase (`ospr/` package, `tests/`, and `run.py`) and pinned runtime dependencies in `requirements.txt` (`PySide6-Essentials==6.12.0`, `pynput==1.8.2`).  
 **Date:** 2026-12-17  
 **Overall Result:** **PASS** — No security vulnerabilities or policy violations found in application code or dependencies.
 
@@ -24,12 +24,12 @@ A full source and Python AST audit was performed across all Python files in `osp
 
 | Target | Lines Scanned | High | Medium | Low | Resolution / Explanation |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| `bandit -r ospr screen_pen_pro.py` | 3,099 | 0 | 0 | 0 | **Clean** — zero findings in application code (0 `#nosec` suppressions). |
-| `bandit -r ospr screen_pen_pro.py tests` | 3,898 | 0 | 0 | 118 | **Explained (no fix needed)** — all 118 Low findings are `B101: assert_used` exclusively in `tests/test_headless.py`, which are standard `pytest` test assertions and never execute in production code. |
+| `bandit -r ospr` | 2,422 | 0 | 0 | 0 | **Clean** — zero findings in application code (0 `#nosec` suppressions). |
+| `bandit -r ospr tests` | 3,341 | 0 | 0 | 118 | **Explained (no fix needed)** — all 118 Low findings are `B101: assert_used` exclusively in `tests/test_headless.py`, which are standard `pytest` test assertions and never execute in production code. |
 
 ### pip-audit (`pip-audit 2.10.1`)
 
 | Command | Result | Resolution / Explanation |
 | :--- | :--- | :--- |
-| `pip-audit -r requirements.txt` | **No known vulnerabilities found** | Both direct dependencies (`PySide6==6.12.0`, `pynput==1.8.2`) passed with zero advisories. |
-| `pip-audit` (full `.venv`) | **No known vulnerabilities found** | All resolved transitive runtime dependencies (`PySide6_Essentials==6.12.0`, `PySide6_Addons==6.12.0`, `PySide6_Pdf==6.12.0.140`, `PySide6_WebEngine==6.12.0.140`, `shiboken6==6.12.0`, `six==1.17.0`) passed with zero advisories. |
+| `pip-audit -r requirements.txt` | **No known vulnerabilities found** | Both direct dependencies (`PySide6-Essentials==6.12.0`, `pynput==1.8.2`) passed with zero advisories. |
+| `pip-audit` (full `.venv`) | **No known vulnerabilities found** | All resolved transitive runtime dependencies (`PySide6_Essentials==6.12.0`, `shiboken6==6.12.0`, `six==1.17.0`) passed with zero advisories. |

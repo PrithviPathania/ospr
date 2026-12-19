@@ -66,8 +66,11 @@ class OsprApplication:
         arguments: list[str] = (
             command_line_arguments if command_line_arguments is not None else sys.argv
         )
-        self._qt_application: QApplication = QApplication.instance() or QApplication(
-            arguments
+        existing_app = QApplication.instance()
+        self._qt_application: QApplication = (
+            existing_app
+            if isinstance(existing_app, QApplication)
+            else QApplication(arguments)
         )
         self._qt_application.setApplicationName("OSPR")
         self._qt_application.setApplicationDisplayName("OSPR")
@@ -92,9 +95,7 @@ class OsprApplication:
         self._screen_drawing_overlay_window.installEventFilter(
             self._window_stacking_filter
         )
-        self._floating_toolbar_window.installEventFilter(
-            self._window_stacking_filter
-        )
+        self._floating_toolbar_window.installEventFilter(self._window_stacking_filter)
 
         self._connect_windows()
         self._sync_toolbar_transient_parent(ensure_handles=True)

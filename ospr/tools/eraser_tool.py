@@ -56,7 +56,9 @@ class EraserTool(DrawingTool):
         )
         self._on_redo_cleared: Callable[[], None] | None = on_redo_cleared
         self._is_stroke_visible: Callable[[Stroke], bool] = (
-            is_stroke_visible if is_stroke_visible is not None else (lambda _stroke: True)
+            is_stroke_visible
+            if is_stroke_visible is not None
+            else (lambda _stroke: True)
         )
 
         self._is_erasing: bool = False
@@ -83,7 +85,9 @@ class EraserTool(DrawingTool):
     @property
     def cursor_position(self) -> QPoint | None:
         """Return the current eraser cursor position, or None if hidden."""
-        return QPoint(self._cursor_position) if self._cursor_position is not None else None
+        return (
+            QPoint(self._cursor_position) if self._cursor_position is not None else None
+        )
 
     def clear_preview(self) -> None:
         """Hide the circular eraser preview indicator."""
@@ -106,7 +110,8 @@ class EraserTool(DrawingTool):
         matched_strokes: list[Stroke] = [
             stroke
             for stroke in self._history.strokes
-            if self._is_stroke_visible(stroke) and stroke.hit_test(position, self._radius)
+            if self._is_stroke_visible(stroke)
+            and stroke.hit_test(position, self._radius)
         ]
         if not matched_strokes:
             return []
@@ -176,7 +181,9 @@ class EraserTool(DrawingTool):
             return
 
         previous_point: QPoint = (
-            self._last_erase_position if self._last_erase_position is not None else point
+            self._last_erase_position
+            if self._last_erase_position is not None
+            else point
         )
         self._erase_along_segment(previous_point, point)
         self._last_erase_position = point

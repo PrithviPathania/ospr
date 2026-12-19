@@ -330,7 +330,9 @@ class FloatingToolbarWindow(QWidget):
         separator: QFrame = QFrame(self)
         separator.setFrameShape(QFrame.Shape.HLine)
         separator.setFixedHeight(2)
-        separator.setStyleSheet("background-color: rgba(255, 255, 255, 30); border: none;")
+        separator.setStyleSheet(
+            "background-color: rgba(255, 255, 255, 30); border: none;"
+        )
 
         # Global non-destructive Hide All Markings eye toggle (kept outside _tool_buttons)
         self._eye_open_icon: QIcon = _load_svg_icon("eye.svg")
@@ -513,9 +515,7 @@ class FloatingToolbarWindow(QWidget):
         if hidden:
             self._hide_all_button.setIcon(self._eye_closed_icon)
             self._hide_all_button.setAccessibleName("Show All Markings")
-            self._hide_all_button.setToolTip(
-                "Show All Markings (F5) — Markings hidden"
-            )
+            self._hide_all_button.setToolTip("Show All Markings (F5) — Markings hidden")
         else:
             self._hide_all_button.setIcon(self._eye_open_icon)
             self._hide_all_button.setAccessibleName("Hide All Markings")

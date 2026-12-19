@@ -6,7 +6,6 @@ import ctypes
 import math
 import sys
 from collections.abc import Iterable
-from ctypes import wintypes
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -142,19 +141,19 @@ def _apply_windows_click_through(window_handle: int, click_through: bool) -> boo
     Returns:
         True if the Win32 extended window style was updated, False otherwise.
     """
-    if sys.platform != "win32" or not window_handle:
+    if sys.platform != "win32":
         return False
+    if not window_handle:
+        return False
+
+    from ctypes import wintypes
 
     user32 = ctypes.windll.user32
     is_64bit: bool = ctypes.sizeof(ctypes.c_void_p) == 8
     style_type = ctypes.c_ssize_t if is_64bit else ctypes.c_long
 
-    get_window_long = (
-        user32.GetWindowLongPtrW if is_64bit else user32.GetWindowLongW
-    )
-    set_window_long = (
-        user32.SetWindowLongPtrW if is_64bit else user32.SetWindowLongW
-    )
+    get_window_long = user32.GetWindowLongPtrW if is_64bit else user32.GetWindowLongW
+    set_window_long = user32.SetWindowLongPtrW if is_64bit else user32.SetWindowLongW
 
     get_window_long.argtypes = [wintypes.HWND, ctypes.c_int]
     get_window_long.restype = style_type
@@ -178,9 +177,7 @@ def _apply_windows_click_through(window_handle: int, click_through: bool) -> boo
     current_ex_style: int = int(get_window_long(hwnd, _GWL_EXSTYLE))
 
     if click_through:
-        updated_ex_style: int = (
-            current_ex_style | _WS_EX_LAYERED | _WS_EX_TRANSPARENT
-        )
+        updated_ex_style: int = current_ex_style | _WS_EX_LAYERED | _WS_EX_TRANSPARENT
     else:
         updated_ex_style = (current_ex_style | _WS_EX_LAYERED) & ~_WS_EX_TRANSPARENT
 
@@ -430,7 +427,8 @@ class ScreenDrawingOverlayWindow(QWidget):
         changed_strokes: list[Stroke] = [
             stroke
             for stroke in self._history.strokes
-            if previous.is_stroke_visible(stroke) != visibility.is_stroke_visible(stroke)
+            if previous.is_stroke_visible(stroke)
+            != visibility.is_stroke_visible(stroke)
         ]
         if changed_strokes:
             self._repaint_strokes(changed_strokes)
@@ -786,8 +784,10 @@ class ScreenDrawingOverlayWindow(QWidget):
         padding: int = _DIRTY_RECT_PADDING,
     ) -> QRect:
         """Return a padded QRect enclosing the segment between start and end."""
-        return QRect(start, end).normalized().adjusted(
-            -padding, -padding, padding, padding
+        return (
+            QRect(start, end)
+            .normalized()
+            .adjusted(-padding, -padding, padding, padding)
         )
 
     def _stroke_bounding_rect(self, stroke: Stroke) -> QRect | None:
@@ -1025,10 +1025,7 @@ class ScreenDrawingOverlayWindow(QWidget):
     def changeEvent(self, event: QEvent) -> None:
         """Notify listeners when the overlay becomes active so the toolbar stays above it."""
         super().changeEvent(event)
-        if (
-            event.type() == QEvent.Type.ActivationChange
-            and self.isActiveWindow()
-        ):
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             self.interaction_activated.emit()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -1038,10 +1035,7 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         self.interaction_activated.emit()
 
-        if (
-            self._active_tool is None
-            or event.button() != Qt.MouseButton.LeftButton
-        ):
+        if self._active_tool is None or event.button() != Qt.MouseButton.LeftButton:
             return
 
         position: QPoint = event.position().toPoint()
@@ -1128,9 +1122,7 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         raw_position: QPoint = event.position().toPoint()
         self._raw_cursor_position = raw_position
-        shift_now: bool = bool(
-            event.modifiers() & Qt.KeyboardModifier.ShiftModifier
-        )
+        shift_now: bool = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
 
         if self._active_tool is ToolType.ERASER:
             previous_rect: QRect = self._eraser_tool.preview_dirty_rect_for_point(

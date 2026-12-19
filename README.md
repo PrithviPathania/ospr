@@ -21,7 +21,7 @@ OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and 
 ### Prerequisites
 
 - **Python 3.11+**
-- Runtime dependencies in `requirements.txt` (`PySide6==6.12.0`, `pynput==1.8.2`)
+- Runtime dependencies in `requirements.txt` (`PySide6-Essentials==6.12.0`, `pynput==1.8.2`)
 
 ### Setup
 

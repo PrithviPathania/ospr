@@ -1,0 +1,242 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+  schedule:
+    # Weekly dependency vulnerability check (Mondays at 12:00 UTC)
+    - cron: "0 12 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Static Quality & Security Gates
+  # ---------------------------------------------------------------------------
+  lint-format:
+    name: Lint & Format (Ruff)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruff environment
+        uses: ./.github/actions/setup-ospr
+        with:
+          python-version: "3.12"
+          install-mode: packages
+          packages: ruff>=0.9.0
+          cache-dependency-path: pyproject.toml
+
+      - name: Run Ruff linter
+        run: ruff check .
+
+      - name: Check Ruff formatting
+        run: ruff format --check .
+
+  typecheck:
+    name: Type Check (mypy)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up OSPR environment
+        uses: ./.github/actions/setup-ospr
+        with:
+          python-version: "3.12"
+          install-mode: editable-dev
+
+      # Check all three OS branches in one job (single venv install) and report
+      # every platform failure rather than stopping on the first error.
+      - name: Run mypy across Linux, Win32, and macOS branches
+        run: |
+          status=0
+          for platform in linux win32 darwin; do
+            echo "::group::mypy --platform ${platform} ospr tests"
+            if ! mypy --platform "${platform}" ospr tests; then
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "${status}"
+
+  security:
+    name: Security & Dependency Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up security audit environment
+        uses: ./.github/actions/setup-ospr
+        with:
+          python-version: "3.12"
+          install-mode: packages
+          packages: bandit>=1.7.10 pip-audit>=2.7.3
+
+      - name: Run Bandit static security scan
+        run: bandit -c pyproject.toml -r ospr
+
+      - name: Run pip-audit on runtime dependencies
+        run: pip-audit -r requirements.txt
+
+  # ---------------------------------------------------------------------------
+  # Cross-Platform Test Matrices (reusable workflow)
+  # ---------------------------------------------------------------------------
+  test-headless:
+    name: Headless Tests
+    if: github.event_name != 'schedule'
+    uses: ./.github/workflows/test-suite.yml
+    with:
+      suite: headless
+
+  test-gui:
+    name: GUI & Integration Tests
+    if: github.event_name != 'schedule'
+    uses: ./.github/workflows/test-suite.yml
+    with:
+      suite: gui
+
+  # ---------------------------------------------------------------------------
+  # Packaging & Wheel Verification
+  # ---------------------------------------------------------------------------
+  build-verify:
+    name: Build & Wheel Verification
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up packaging environment
+        uses: ./.github/actions/setup-ospr
+        with:
+          python-version: "3.12"
+          install-mode: packages
+          packages: build>=1.2.2 twine>=5.1.1
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Check distribution metadata with twine
+        run: twine check --strict dist/*
+
+      - name: Verify wheel in clean isolated venv outside repo root
+        shell: bash
+        run: |
+          python - <<'PY'
+          import pathlib, tarfile, zipfile
+
+          dist = pathlib.Path("dist")
+          wheels = list(dist.glob("*.whl"))
+          sdists = list(dist.glob("*.tar.gz"))
+          assert len(wheels) == 1, f"Expected 1 wheel, found {wheels}"
+          assert len(sdists) == 1, f"Expected 1 sdist, found {sdists}"
+
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = zf.namelist()
+              assert any(n == "ospr/__init__.py" for n in names), "ospr missing from wheel"
+              assert any(n.endswith("LICENSE") for n in names), "LICENSE missing from wheel"
+              assert not any(n.startswith("tests/") for n in names), f"tests packaged in wheel: {names}"
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              names = tf.getnames()
+              assert not any("/tests/" in n or n.endswith("/tests") for n in names), f"tests packaged in sdist: {names}"
+          PY
+
+          VENV_DIR="${RUNNER_TEMP}/ospr-wheel-verify"
+          python -m venv "${VENV_DIR}"
+          "${VENV_DIR}/bin/pip" install --upgrade pip
+          "${VENV_DIR}/bin/pip" install "${GITHUB_WORKSPACE}"/dist/*.whl
+
+          cd "${RUNNER_TEMP}"
+          "${VENV_DIR}/bin/python" -c '
+          import importlib.metadata
+          import importlib.util
+          import ospr
+          import ospr.history
+
+          expected_version = importlib.metadata.version("ospr")
+          assert expected_version, "Installed package version is empty"
+          assert ospr.__version__ == expected_version, (
+              f"ospr.__version__ ({ospr.__version__!r}) != package metadata ({expected_version!r})"
+          )
+          assert importlib.util.find_spec("tests") is None, "tests should not be installed"
+          '
+          test -x "${VENV_DIR}/bin/ospr"
+
+  # ---------------------------------------------------------------------------
+  # Aggregate Branch-Protection Gate
+  # ---------------------------------------------------------------------------
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs:
+      - lint-format
+      - typecheck
+      - security
+      - test-headless
+      - test-gui
+      - build-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate all job results
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          event = os.environ["EVENT_NAME"]
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          failed = []
+
+          for job, info in sorted(needs.items()):
+              result = info.get("result", "unknown")
+              print(f"{job}: {result}")
+              if event == "schedule":
+                  if job == "security":
+                      if result != "success":
+                          failed.append(f"{job} ({result})")
+                  elif result not in ("success", "skipped"):
+                      failed.append(f"{job} ({result})")
+              elif result != "success":
+                  failed.append(f"{job} ({result})")
+
+          if failed:
+              print(f"::error::CI gate failed due to: {', '.join(failed)}", file=sys.stderr)
+              sys.exit(1)
+          print("All required CI jobs passed.")
+          PY
