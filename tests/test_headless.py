@@ -837,7 +837,9 @@ class TestCrosshairOpacityAndPopupGeometryHeadless:
         tool.set_opacity(250)
         assert tool.opacity_percent == 100
 
-    def test_popup_left_positioning_right_flip_and_negative_monitor_clamping(self) -> None:
+    def test_popup_left_positioning_right_flip_and_negative_monitor_clamping(
+        self,
+    ) -> None:
         popup_size = QSize(220, 96)
 
         # 1. Default right-docked toolbar -> opens cleanly to the LEFT of the toolbar
@@ -992,7 +994,9 @@ class TestSingleScreenCrosshairBoundsHeadless:
 
     def test_screen_bounds_validation_and_immutability(self) -> None:
         with pytest.raises(ValueError, match="non-empty"):
-            FullscreenCrosshairStroke(center_point=QPoint(100, 100), screen_bounds=QRect())
+            FullscreenCrosshairStroke(
+                center_point=QPoint(100, 100), screen_bounds=QRect()
+            )
         with pytest.raises(ValueError, match="non-empty"):
             FullscreenCrosshairStroke(
                 center_point=QPoint(100, 100),
@@ -1050,7 +1054,9 @@ class TestSingleScreenCrosshairBoundsHeadless:
         assert neg_wide.hit_test(QPoint(100, 400), 15.0) is False
 
         # Legacy screen_bounds=None preserves unbounded full-canvas behavior
-        legacy = FullscreenCrosshairStroke(center_point=QPoint(200, 150), screen_bounds=None)
+        legacy = FullscreenCrosshairStroke(
+            center_point=QPoint(200, 150), screen_bounds=None
+        )
         assert legacy.hit_test(QPoint(750, 150), 15.0) is True
 
     def test_dirty_rects_confined_to_screen_bounds(self) -> None:

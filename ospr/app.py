@@ -95,9 +95,7 @@ class OsprApplication:
         self._screen_drawing_overlay_window.installEventFilter(
             self._window_stacking_filter
         )
-        self._floating_toolbar_window.installEventFilter(
-            self._window_stacking_filter
-        )
+        self._floating_toolbar_window.installEventFilter(self._window_stacking_filter)
 
         self._connect_windows()
         self._sync_toolbar_transient_parent(ensure_handles=True)

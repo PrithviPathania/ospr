@@ -427,7 +427,8 @@ class ScreenDrawingOverlayWindow(QWidget):
         changed_strokes: list[Stroke] = [
             stroke
             for stroke in self._history.strokes
-            if previous.is_stroke_visible(stroke) != visibility.is_stroke_visible(stroke)
+            if previous.is_stroke_visible(stroke)
+            != visibility.is_stroke_visible(stroke)
         ]
         if changed_strokes:
             self._repaint_strokes(changed_strokes)
@@ -1024,10 +1025,7 @@ class ScreenDrawingOverlayWindow(QWidget):
     def changeEvent(self, event: QEvent) -> None:
         """Notify listeners when the overlay becomes active so the toolbar stays above it."""
         super().changeEvent(event)
-        if (
-            event.type() == QEvent.Type.ActivationChange
-            and self.isActiveWindow()
-        ):
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             self.interaction_activated.emit()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -1037,10 +1035,7 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         self.interaction_activated.emit()
 
-        if (
-            self._active_tool is None
-            or event.button() != Qt.MouseButton.LeftButton
-        ):
+        if self._active_tool is None or event.button() != Qt.MouseButton.LeftButton:
             return
 
         position: QPoint = event.position().toPoint()

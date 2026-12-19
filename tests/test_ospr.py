@@ -249,7 +249,9 @@ def _make_wheel_event(
 class TestCrosshairCtrlScrollZoom(OsprTestCase):
     """Widget and integration tests for ADR 2 Crosshair Ctrl+Scroll line scaling."""
 
-    def test_wheel_event_scoped_exclusively_to_interactive_crosshair_with_ctrl(self) -> None:
+    def test_wheel_event_scoped_exclusively_to_interactive_crosshair_with_ctrl(
+        self,
+    ) -> None:
         overlay = ScreenDrawingOverlayWindow()
         overlay.resize(800, 600)
 
@@ -298,7 +300,9 @@ class TestCrosshairCtrlScrollZoom(OsprTestCase):
         self.assertEqual(overlay.crosshair_tool.line_width, 2)
         self.assertTrue(overlay.crosshair_tool.hud_rect().isEmpty())
 
-    def test_click_commits_scaled_crosshair_lines_and_preserves_zoom_factor(self) -> None:
+    def test_click_commits_scaled_crosshair_lines_and_preserves_zoom_factor(
+        self,
+    ) -> None:
         overlay = ScreenDrawingOverlayWindow()
         overlay.resize(800, 600)
         overlay.set_active_tool(ToolType.CROSSHAIR)
@@ -338,6 +342,9 @@ class TestCrosshairCtrlScrollZoom(OsprTestCase):
         self.assertIsInstance(s0, FullscreenCrosshairStroke)
         self.assertIsInstance(s1, FullscreenCrosshairStroke)
         self.assertIsInstance(s2, FullscreenCrosshairStroke)
+        assert isinstance(s0, FullscreenCrosshairStroke)
+        assert isinstance(s1, FullscreenCrosshairStroke)
+        assert isinstance(s2, FullscreenCrosshairStroke)
         self.assertEqual(s0.center_point, QPoint(150, 120))
         self.assertEqual(s0.line_width, 2)
         self.assertEqual(s1.center_point, QPoint(300, 220))
@@ -350,7 +357,10 @@ class TestCrosshairCtrlScrollZoom(OsprTestCase):
         self.assertEqual(len(overlay.history.strokes), 2)
         overlay.redo()
         self.assertEqual(len(overlay.history.strokes), 3)
-        self.assertEqual(overlay.history.strokes[2].line_width, 12)
+        restored = overlay.history.strokes[2]
+        self.assertIsInstance(restored, FullscreenCrosshairStroke)
+        assert isinstance(restored, FullscreenCrosshairStroke)
+        self.assertEqual(restored.line_width, 12)
 
     def test_leave_preserves_zoom_while_deactivation_and_standby_reset(self) -> None:
         overlay = ScreenDrawingOverlayWindow()
@@ -403,7 +413,9 @@ class TestCrosshairCtrlScrollZoom(OsprTestCase):
         overlay_zoomed.setWindowFlags(Qt.WindowType.Widget)
         overlay_zoomed.resize(400, 300)
         overlay_zoomed.set_active_tool(ToolType.CROSSHAIR)
-        overlay_zoomed.wheelEvent(_make_wheel_event(QPointF(200, 150), 120 * 6))  # 8x (16px)
+        overlay_zoomed.wheelEvent(
+            _make_wheel_event(QPointF(200, 150), 120 * 6)
+        )  # 8x (16px)
         self.assertEqual(overlay_zoomed.crosshair_tool.line_width, 16)
         overlay_zoomed.mousePressEvent(
             QMouseEvent(
@@ -598,10 +610,14 @@ class TestGlobalHotkeyListener(OsprTestCase):
         listener.toggle_drawing_mode_requested.connect(lambda: events.append("draw"))
         listener.toggle_ruler_mode_requested.connect(lambda: events.append("ruler"))
         listener.clear_canvas_requested.connect(lambda: events.append("clear"))
-        listener.toggle_crosshair_mode_requested.connect(lambda: events.append("crosshair"))
+        listener.toggle_crosshair_mode_requested.connect(
+            lambda: events.append("crosshair")
+        )
         listener.toggle_hide_all_requested.connect(lambda: events.append("hide_all"))
         listener.toggle_hide_pen_requested.connect(lambda: events.append("hide_pen"))
-        listener.toggle_hide_ruler_requested.connect(lambda: events.append("hide_ruler"))
+        listener.toggle_hide_ruler_requested.connect(
+            lambda: events.append("hide_ruler")
+        )
         listener.toggle_hide_crosshair_requested.connect(
             lambda: events.append("hide_crosshair")
         )
@@ -935,9 +951,15 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
         layout = toolbar.layout()
         self.assertIsNotNone(layout)
         assert layout is not None
-        self.assertIs(layout.itemAt(0).widget(), toolbar.drag_handle)
-        self.assertIs(layout.itemAt(1).widget(), toolbar.standby_button)
-        self.assertIs(layout.itemAt(2).widget(), toolbar.draw_button)
+        item0 = layout.itemAt(0)
+        item1 = layout.itemAt(1)
+        item2 = layout.itemAt(2)
+        assert item0 is not None
+        assert item1 is not None
+        assert item2 is not None
+        self.assertIs(item0.widget(), toolbar.drag_handle)
+        self.assertIs(item1.widget(), toolbar.standby_button)
+        self.assertIs(item2.widget(), toolbar.draw_button)
 
         # Preserves toolbar dragging behavior
         initial_pos = toolbar.pos()
@@ -1332,11 +1354,15 @@ class TestCrosshairOpacityPopupAndLiveOpacity(OsprTestCase):
         self.assertEqual(popup.opacity_slider.accessibleName(), "Crosshair Opacity")
         self.assertTrue(popup.opacity_slider.hasTracking())
         # Anchored to the left of the toolbar
-        self.assertLessEqual(popup.frameGeometry().right(), toolbar.frameGeometry().left())
+        self.assertLessEqual(
+            popup.frameGeometry().right(), toolbar.frameGeometry().left()
+        )
 
         # Pressing Escape dismisses popup cleanly
         popup.keyPressEvent(
-            QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+            QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier
+            )
         )
         self.assertFalse(popup.isVisible())
 
@@ -1378,10 +1404,7 @@ class TestCrosshairOpacityPopupAndLiveOpacity(OsprTestCase):
         def max_crosshair_alpha() -> int:
             # Sample strictly along the horizontal arm away from the vertical axis at x=200
             img: QImage = overlay.grab().toImage()
-            return max(
-                img.pixelColor(x, 150).alpha()
-                for x in range(20, 160, 4)
-            )
+            return max(img.pixelColor(x, 150).alpha() for x in range(20, 160, 4))
 
         alpha_default: int = max_crosshair_alpha()
         self.assertGreater(alpha_default, 180)
@@ -1514,7 +1537,9 @@ class TestMarkingVisibilityTogglesAndHotkeys(OsprTestCase):
         self.assertEqual(toolbar.active_tool, ToolType.DRAW)
         closed_icon_img = toolbar.hide_all_button.icon().pixmap(QSize(28, 28)).toImage()
         self.assertNotEqual(open_icon_img, closed_icon_img)
-        self.assertTrue(toolbar.crosshair_context_popup.all_hidden_note_label.isVisible())
+        self.assertTrue(
+            toolbar.crosshair_context_popup.all_hidden_note_label.isVisible()
+        )
 
         img_hidden_all = overlay.grab().toImage()
         self.assertFalse(self._has_painted_pixels(img_hidden_all, pen_box))
@@ -1631,7 +1656,9 @@ class TestSingleScreenCrosshairBounds(OsprTestCase):
 
         def fake_display_context(point: QPoint) -> DisplayContext:
             bounds = mon1 if point.x() < 400 else mon2
-            return DisplayContext(screen=None, screen_bounds=bounds, device_pixel_ratio=1.0)
+            return DisplayContext(
+                screen=None, screen_bounds=bounds, device_pixel_ratio=1.0
+            )
 
         with patch.object(
             overlay,
@@ -1666,7 +1693,9 @@ class TestSingleScreenCrosshairBounds(OsprTestCase):
             for y in range(0, 300, 15):
                 for x in range(400, 800, 15):
                     px = img_preview.pixelColor(x, y)
-                    self.assertLessEqual(px.alpha(), 1, f"Preview leaked onto Mon2 at ({x},{y})")
+                    self.assertLessEqual(
+                        px.alpha(), 1, f"Preview leaked onto Mon2 at ({x},{y})"
+                    )
 
             # 3. Stamp 3600px crosshair on Monitor 1, return to STANDBY -> Monitor 2 alpha == 0 everywhere
             overlay.mousePressEvent(

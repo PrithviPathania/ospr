@@ -56,7 +56,9 @@ class EraserTool(DrawingTool):
         )
         self._on_redo_cleared: Callable[[], None] | None = on_redo_cleared
         self._is_stroke_visible: Callable[[Stroke], bool] = (
-            is_stroke_visible if is_stroke_visible is not None else (lambda _stroke: True)
+            is_stroke_visible
+            if is_stroke_visible is not None
+            else (lambda _stroke: True)
         )
 
         self._is_erasing: bool = False
@@ -108,7 +110,8 @@ class EraserTool(DrawingTool):
         matched_strokes: list[Stroke] = [
             stroke
             for stroke in self._history.strokes
-            if self._is_stroke_visible(stroke) and stroke.hit_test(position, self._radius)
+            if self._is_stroke_visible(stroke)
+            and stroke.hit_test(position, self._radius)
         ]
         if not matched_strokes:
             return []

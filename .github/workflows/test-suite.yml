@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Reusable Test Suite
+
+on:
+  workflow_call:
+    inputs:
+      suite:
+        description: Test suite to run ('headless' or 'gui').
+        required: true
+        type: string
+      platform-matrix:
+        description: JSON array of matrix entries with 'os' and 'python-version' keys.
+        required: false
+        type: string
+        default: '[{"os":"windows-latest","python-version":"3.11"},{"os":"windows-latest","python-version":"3.12"},{"os":"windows-latest","python-version":"3.13"},{"os":"ubuntu-latest","python-version":"3.12"},{"os":"macos-latest","python-version":"3.12"}]'
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  run-suite:
+    name: ${{ inputs.suite == 'headless' && 'Headless Tests' || 'GUI & Integration Tests' }} (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.platform-matrix) }}
+    steps:
+      - name: Validate suite input
+        shell: bash
+        env:
+          SUITE: ${{ inputs.suite }}
+        run: |
+          if [[ "${SUITE}" != "headless" && "${SUITE}" != "gui" ]]; then
+            echo "::error::Invalid suite '${SUITE}'. Expected 'headless' or 'gui'." >&2
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up OSPR environment
+        uses: ./.github/actions/setup-ospr
+        with:
+          python-version: ${{ matrix.python-version }}
+          install-qt-libs: "true"
+          install-mode: editable-dev
+
+      # pynput opens an X11 display connection at import time on Linux, even
+      # for tests that only exercise HotkeyBindings; xvfb-run provides DISPLAY
+      # while QT_QPA_PLATFORM=offscreen keeps Qt itself strictly headless.
+      - name: Run headless tests (Linux under Xvfb)
+        if: inputs.suite == 'headless' && runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: xvfb-run -a pytest tests/test_headless.py -v
+
+      - name: Run headless tests (Windows / macOS)
+        if: inputs.suite == 'headless' && runner.os != 'Linux'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest tests/test_headless.py -v
+
+      - name: Run GUI & integration tests (Windows)
+        if: inputs.suite == 'gui' && runner.os == 'Windows'
+        run: pytest tests/test_ospr.py -v
+
+      - name: Run GUI & integration tests under Xvfb (Linux)
+        if: inputs.suite == 'gui' && runner.os == 'Linux'
+        run: xvfb-run -a pytest tests/test_ospr.py -v
+
+      # Headless macOS runners lack an Accessibility-granted desktop session
+      # for live OS-level keyboard hooks, so only os_hook tests are deselected.
+      - name: Run GUI & integration tests offscreen without OS hooks (macOS)
+        if: inputs.suite == 'gui' && runner.os == 'macOS'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest tests/test_ospr.py -v -m "not os_hook"

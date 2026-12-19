@@ -59,6 +59,7 @@ def opacity_percent_to_alpha(opacity_percent: int, max_alpha: int = 255) -> int:
     clamped_max: int = max(0, min(255, int(max_alpha)))
     return round(clamped_percent * clamped_max / 100)
 
+
 _DEFAULT_STRIP_PADDING: int = 12
 _STRIP_EXTRA_MARGIN: int = 8
 _HUD_MIN_WIDTH: int = 92
@@ -99,9 +100,9 @@ class FullscreenCrosshairTool(DrawingTool):
         if any(later <= earlier for earlier, later in pairwise(zoom_levels)):
             raise ValueError("zoom_levels must be strictly increasing")
 
-        self._on_stroke_committed: Callable[[FullscreenCrosshairStroke], None] | None = (
-            on_stroke_committed
-        )
+        self._on_stroke_committed: (
+            Callable[[FullscreenCrosshairStroke], None] | None
+        ) = on_stroke_committed
         self._zoom_levels: tuple[float, ...] = zoom_levels
         self._base_line_width: int = base_line_width
         self._zoom_index: int = 0
