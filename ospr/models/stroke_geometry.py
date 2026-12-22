@@ -6,9 +6,11 @@ import math
 from dataclasses import dataclass
 from itertools import pairwise
 
-from PySide6.QtCore import QPoint, QRect
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import QPainterPath, QPainterPathStroker
 
 from ospr.models.axis_aligned_ruler_stroke import AxisAlignedRulerStroke
+from ospr.models.carved_stroke import CarvedStroke, StrokeStyleKind
 from ospr.models.crosshair_segment_stroke import CrosshairSegmentStroke
 from ospr.models.freehand_stroke import FreehandStroke
 from ospr.models.fullscreen_crosshair_stroke import (
@@ -594,6 +596,354 @@ def _split_fullscreen_crosshair(
     )
 
 
+def _build_capsule_path(
+    cap_start: QPoint,
+    cap_end: QPoint,
+    radius: float,
+) -> QPainterPath:
+    """Build the exact 2D capsule ``C(cap_start, cap_end, radius)`` using strictly eraser radius."""
+    if radius <= 0.0:
+        return QPainterPath()
+    if cap_start == cap_end:
+        disk: QPainterPath = QPainterPath()
+        disk.addEllipse(QPointF(cap_start), radius, radius)
+        return disk
+    seg: QPainterPath = QPainterPath()
+    seg.moveTo(QPointF(cap_start))
+    seg.lineTo(QPointF(cap_end))
+    stroker: QPainterPathStroker = QPainterPathStroker()
+    stroker.setWidth(radius * 2.0)
+    stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+    stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    return stroker.createStroke(seg)
+
+
+def _split_subpaths(path: QPainterPath) -> list[QPainterPath]:
+    """Split a ``QPainterPath`` into individual closed subpaths preserving Bezier curves."""
+    subpaths: list[QPainterPath] = []
+    current: QPainterPath | None = None
+    index: int = 0
+    count: int = path.elementCount()
+    while index < count:
+        element = path.elementAt(index)
+        if element.type == QPainterPath.ElementType.MoveToElement:
+            if current is not None and not current.isEmpty():
+                subpaths.append(current)
+            current = QPainterPath()
+            current.setFillRule(Qt.FillRule.OddEvenFill)
+            current.moveTo(element.x, element.y)
+            index += 1
+        elif element.type == QPainterPath.ElementType.LineToElement:
+            if current is not None:
+                current.lineTo(element.x, element.y)
+            index += 1
+        elif element.type == QPainterPath.ElementType.CurveToElement:
+            if current is not None and index + 2 < count:
+                ctrl1 = path.elementAt(index + 1)
+                ctrl2 = path.elementAt(index + 2)
+                current.cubicTo(
+                    element.x,
+                    element.y,
+                    ctrl1.x,
+                    ctrl1.y,
+                    ctrl2.x,
+                    ctrl2.y,
+                )
+            index += 3
+        else:
+            index += 1
+    if current is not None and not current.isEmpty():
+        subpaths.append(current)
+    return subpaths
+
+
+def _split_carved_islands(path: QPainterPath) -> list[QPainterPath]:
+    """Partition a carved ``QPainterPath`` into disjoint islands, keeping holes with their island."""
+    subpaths: list[QPainterPath] = _split_subpaths(path)
+    if len(subpaths) <= 1:
+        return subpaths
+
+    bboxes: list[QRectF] = [sub.boundingRect() for sub in subpaths]
+    areas: list[float] = [box.width() * box.height() for box in bboxes]
+    parents: list[int | None] = [None] * len(subpaths)
+
+    for idx, sub in enumerate(subpaths):
+        best_parent: int | None = None
+        best_area: float = float("inf")
+        sub_box: QRectF = bboxes[idx]
+        sub_area: float = areas[idx]
+        for cand_idx, cand in enumerate(subpaths):
+            if cand_idx == idx or areas[cand_idx] <= sub_area:
+                continue
+            if not bboxes[cand_idx].contains(sub_box):
+                continue
+            if cand.contains(sub) and areas[cand_idx] < best_area:
+                best_area = areas[cand_idx]
+                best_parent = cand_idx
+        parents[idx] = best_parent
+
+    def _containment_depth(idx: int) -> int:
+        depth: int = 0
+        seen: set[int] = {idx}
+        parent = parents[idx]
+        while parent is not None and parent not in seen:
+            seen.add(parent)
+            depth += 1
+            parent = parents[parent]
+        return depth
+
+    depths: list[int] = [_containment_depth(i) for i in range(len(subpaths))]
+    islands: dict[int, QPainterPath] = {}
+    for idx, sub in enumerate(subpaths):
+        if depths[idx] % 2 == 0:
+            island: QPainterPath = QPainterPath(sub)
+            island.setFillRule(Qt.FillRule.OddEvenFill)
+            islands[idx] = island
+
+    for idx, sub in enumerate(subpaths):
+        if depths[idx] % 2 == 1:
+            parent_idx = parents[idx]
+            if parent_idx is not None and parent_idx in islands:
+                islands[parent_idx].addPath(sub)
+
+    return list(islands.values())
+
+
+def _stroke_to_outline_path(
+    stroke: Stroke,
+    *,
+    canvas_bounds: QRect | None = None,
+) -> (
+    tuple[
+        QPainterPath,
+        StrokeStyleKind,
+        int,
+        QRect | None,
+        FullscreenCrosshairStroke | None,
+    ]
+    | None
+):
+    """Convert any supported ``Stroke`` into its exact 2D filled outline ``QPainterPath``."""
+    if isinstance(stroke, CarvedStroke):
+        if stroke.fill_path.isEmpty():
+            return None
+        return (
+            stroke.fill_path,
+            stroke.style_kind,
+            stroke.line_width,
+            stroke.screen_bounds,
+            None,
+        )
+
+    if isinstance(stroke, FreehandStroke):
+        if stroke.painter_path.isEmpty():
+            return None
+        stroker: QPainterPathStroker = QPainterPathStroker()
+        stroker.setWidth(float(stroke.line_width))
+        stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+        stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        outline: QPainterPath = stroker.createStroke(stroke.painter_path)
+        if outline.isEmpty() and stroke.points:
+            half_w: float = stroke.line_width / 2.0
+            outline.addEllipse(QPointF(stroke.points[0]), half_w, half_w)
+        if outline.isEmpty():
+            return None
+        return (outline, StrokeStyleKind.FREEHAND, stroke.line_width, None, None)
+
+    if isinstance(stroke, StraightLineStroke):
+        if stroke.start_point == stroke.end_point:
+            half_w = stroke.line_width / 2.0
+            outline = QPainterPath()
+            outline.addEllipse(QPointF(stroke.start_point), half_w, half_w)
+        else:
+            line: QPainterPath = QPainterPath()
+            line.moveTo(QPointF(stroke.start_point))
+            line.lineTo(QPointF(stroke.end_point))
+            stroker = QPainterPathStroker()
+            stroker.setWidth(float(stroke.line_width))
+            stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+            outline = stroker.createStroke(line)
+        if outline.isEmpty():
+            return None
+        return (outline, StrokeStyleKind.STRAIGHT_LINE, stroke.line_width, None, None)
+
+    if isinstance(stroke, AxisAlignedRulerStroke):
+        if stroke.start_point == stroke.end_point:
+            half_w = stroke.line_width / 2.0
+            outline = QPainterPath()
+            outline.addRect(
+                QRectF(
+                    float(stroke.start_point.x()) - half_w,
+                    float(stroke.start_point.y()) - half_w,
+                    float(stroke.line_width),
+                    float(stroke.line_width),
+                )
+            )
+        else:
+            line = QPainterPath()
+            line.moveTo(QPointF(stroke.start_point))
+            line.lineTo(QPointF(stroke.end_point))
+            stroker = QPainterPathStroker()
+            stroker.setWidth(float(stroke.line_width))
+            stroker.setCapStyle(Qt.PenCapStyle.SquareCap)
+            outline = stroker.createStroke(line)
+        if outline.isEmpty():
+            return None
+        return (outline, StrokeStyleKind.RULER, stroke.line_width, None, None)
+
+    if isinstance(stroke, CrosshairSegmentStroke):
+        if stroke.start_point == stroke.end_point:
+            return None
+        line = QPainterPath()
+        line.moveTo(QPointF(stroke.start_point))
+        line.lineTo(QPointF(stroke.end_point))
+        stroker = QPainterPathStroker()
+        stroker.setWidth(float(stroke.line_width))
+        stroker.setCapStyle(Qt.PenCapStyle.FlatCap)
+        outline = stroker.createStroke(line)
+        if stroke.screen_bounds is not None:
+            bounds_clip: QPainterPath = QPainterPath()
+            bounds_clip.addRect(QRectF(stroke.screen_bounds))
+            outline = outline.intersected(bounds_clip)
+        if outline.isEmpty():
+            return None
+        return (
+            outline,
+            StrokeStyleKind.CROSSHAIR,
+            stroke.line_width,
+            stroke.screen_bounds,
+            None,
+        )
+
+    if isinstance(stroke, FullscreenCrosshairStroke):
+        bounds: QRect | None = (
+            stroke.screen_bounds if stroke.screen_bounds is not None else canvas_bounds
+        )
+        if bounds is None or bounds.isEmpty():
+            return None
+        half_w = stroke.line_width / 2.0
+        h_path: QPainterPath = QPainterPath()
+        h_path.addRect(
+            QRectF(
+                float(bounds.left()),
+                float(stroke.center_point.y()) - half_w,
+                float(bounds.width()),
+                float(stroke.line_width),
+            )
+        )
+        v_path: QPainterPath = QPainterPath()
+        v_path.addRect(
+            QRectF(
+                float(stroke.center_point.x()) - half_w,
+                float(bounds.top()),
+                float(stroke.line_width),
+                float(bounds.height()),
+            )
+        )
+        bounds_clip = QPainterPath()
+        bounds_clip.addRect(QRectF(bounds))
+        outline = h_path.united(v_path).intersected(bounds_clip)
+        if outline.isEmpty():
+            return None
+        return (
+            outline,
+            StrokeStyleKind.CROSSHAIR,
+            stroke.line_width,
+            stroke.screen_bounds,
+            stroke,
+        )
+
+    return None
+
+
+def _carve_stroke_2d(
+    stroke: Stroke,
+    cap_start: QPoint,
+    cap_end: QPoint,
+    radius: float,
+    *,
+    canvas_bounds: QRect | None = None,
+) -> StrokeSplitResult:
+    """Subtract the exact 2D eraser capsule from a stroke's 2D outline (no width inflation)."""
+    capsule: QPainterPath = _build_capsule_path(cap_start, cap_end, radius)
+    if capsule.isEmpty():
+        return StrokeSplitResult(
+            fragments=(stroke,), modified=False, dirty_rect=QRect()
+        )
+
+    cap_aabb: QRect = _capsule_aabb(cap_start, cap_end, radius)
+    cap_aabb_f: QRectF = QRectF(cap_aabb)
+
+    # Fast O(1) AABB rejection before stroking wide curves into 2D outlines
+    if isinstance(stroke, CarvedStroke):
+        if not stroke.fill_path.boundingRect().intersects(cap_aabb_f):
+            return StrokeSplitResult(
+                fragments=(stroke,), modified=False, dirty_rect=QRect()
+            )
+    elif isinstance(stroke, FreehandStroke):
+        stroke_pad: int = math.ceil(stroke.line_width / 2.0) + 2
+        if not stroke.bounding_rect(padding=stroke_pad).intersects(cap_aabb):
+            return StrokeSplitResult(
+                fragments=(stroke,), modified=False, dirty_rect=QRect()
+            )
+    elif isinstance(
+        stroke, (StraightLineStroke, AxisAlignedRulerStroke, CrosshairSegmentStroke)
+    ):
+        stroke_pad = math.ceil(stroke.line_width / 2.0) + 2
+        if not _segment_dirty_rect(
+            stroke.start_point, stroke.end_point, stroke_pad
+        ).intersects(cap_aabb):
+            return StrokeSplitResult(
+                fragments=(stroke,), modified=False, dirty_rect=QRect()
+            )
+
+    outline_info = _stroke_to_outline_path(stroke, canvas_bounds=canvas_bounds)
+    if outline_info is None:
+        return StrokeSplitResult(
+            fragments=(stroke,), modified=False, dirty_rect=QRect()
+        )
+
+    outline, style_kind, line_width, screen_bounds, materialized = outline_info
+    if not outline.intersects(capsule):
+        return StrokeSplitResult(
+            fragments=(stroke,), modified=False, dirty_rect=QRect()
+        )
+
+    remaining: QPainterPath = outline.subtracted(capsule)
+    dirty_rect: QRect = cap_aabb.adjusted(-4, -4, 4, 4)
+
+    fragments: list[Stroke] = []
+    if not remaining.isEmpty():
+        for island in _split_carved_islands(remaining):
+            island_box: QRectF = island.boundingRect()
+            if (
+                island_box.width() < _MIN_SEGMENT_LENGTH
+                and island_box.height() < _MIN_SEGMENT_LENGTH
+            ):
+                dirty_rect = dirty_rect.united(
+                    island_box.toAlignedRect().adjusted(-4, -4, 4, 4)
+                )
+                continue
+            fragments.append(
+                CarvedStroke(
+                    fill_path=island,
+                    style_kind=style_kind,
+                    line_width=line_width,
+                    screen_bounds=screen_bounds,
+                )
+            )
+
+    if screen_bounds is not None:
+        dirty_rect = dirty_rect.intersected(screen_bounds)
+
+    return StrokeSplitResult(
+        fragments=tuple(fragments),
+        modified=True,
+        dirty_rect=dirty_rect,
+        materialized_crosshair=materialized,
+    )
+
+
 def subtract_capsule_from_stroke(
     stroke: Stroke,
     cap_start: QPoint,
@@ -610,7 +960,20 @@ def subtract_capsule_from_stroke(
     if not math.isfinite(radius) or radius < 0.0:
         raise ValueError("Capsule radius must be finite and non-negative.")
 
+    if isinstance(stroke, CarvedStroke):
+        if not _bounds_within_base_radius(
+            stroke.screen_bounds, cap_start, cap_end, radius
+        ):
+            return StrokeSplitResult(
+                fragments=(stroke,), modified=False, dirty_rect=QRect()
+            )
+        return _carve_stroke_2d(
+            stroke, cap_start, cap_end, radius, canvas_bounds=canvas_bounds
+        )
+
     if isinstance(stroke, StraightLineStroke):
+        if stroke.line_width > DEFAULT_STROKE_LINE_WIDTH:
+            return _carve_stroke_2d(stroke, cap_start, cap_end, radius)
         effective_radius: float = radius + extra_stroke_half_width(
             stroke.line_width, DEFAULT_STROKE_LINE_WIDTH
         )
@@ -648,6 +1011,8 @@ def subtract_capsule_from_stroke(
         )
 
     if isinstance(stroke, AxisAlignedRulerStroke):
+        if stroke.line_width > DEFAULT_STROKE_LINE_WIDTH:
+            return _carve_stroke_2d(stroke, cap_start, cap_end, radius)
         effective_radius = radius + extra_stroke_half_width(
             stroke.line_width, DEFAULT_STROKE_LINE_WIDTH
         )
@@ -692,6 +1057,8 @@ def subtract_capsule_from_stroke(
             return StrokeSplitResult(
                 fragments=(stroke,), modified=False, dirty_rect=QRect()
             )
+        if stroke.line_width > 2.0 * radius:
+            return _carve_stroke_2d(stroke, cap_start, cap_end, radius)
         effective_radius = radius + _extra_crosshair_half_width(stroke.line_width)
         effective_aabb = _capsule_aabb(cap_start, cap_end, effective_radius)
         if (
@@ -731,9 +1098,25 @@ def subtract_capsule_from_stroke(
         )
 
     if isinstance(stroke, FreehandStroke):
+        if stroke.line_width > DEFAULT_STROKE_LINE_WIDTH:
+            return _carve_stroke_2d(stroke, cap_start, cap_end, radius)
         return _split_freehand_stroke(stroke, cap_start, cap_end, radius)
 
     if isinstance(stroke, FullscreenCrosshairStroke):
+        if not _bounds_within_base_radius(
+            stroke.screen_bounds, cap_start, cap_end, radius
+        ):
+            return StrokeSplitResult(
+                fragments=(stroke,), modified=False, dirty_rect=QRect()
+            )
+        if stroke.line_width > 2.0 * radius:
+            return _carve_stroke_2d(
+                stroke,
+                cap_start,
+                cap_end,
+                radius,
+                canvas_bounds=canvas_bounds,
+            )
         return _split_fullscreen_crosshair(
             stroke,
             cap_start,

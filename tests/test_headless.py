@@ -35,10 +35,12 @@ from ospr.models import (
     MAX_STROKE_LINE_WIDTH,
     MIN_STROKE_LINE_WIDTH,
     AxisAlignedRulerStroke,
+    CarvedStroke,
     CrosshairSegmentStroke,
     FreehandStroke,
     FullscreenCrosshairStroke,
     StraightLineStroke,
+    StrokeStyleKind,
 )
 from ospr.models.stroke_geometry import (
     subtract_capsule_from_segment,
@@ -1668,47 +1670,125 @@ class TestPenAndRulerStrokeSizingHeadless:
         assert thick_fh.hit_test(QPoint(100, 120), 10.0) is True
         assert thick_fh.hit_test(QPoint(100, 121), 10.0) is False
 
-    def test_section_eraser_preserves_line_width_and_expands_effective_radius(
+    def test_section_eraser_carves_wide_strokes_at_exact_eraser_radius(
         self,
     ) -> None:
-        thick_line = StraightLineStroke(QPoint(0, 100), QPoint(200, 100), line_width=23)
-        thick_ruler = AxisAlignedRulerStroke(
-            QPoint(0, 200), QPoint(200, 200), is_vertical=False, line_width=19
-        )
+        # 100px wide Pen and Ruler strokes must carve at the ERASER's radius (not 100px!)
         thick_fh = FreehandStroke(
-            points=(QPoint(0, 300), QPoint(200, 300)), line_width=15
+            points=(QPoint(50, 200), QPoint(350, 200)), line_width=100
+        )
+        thick_line = StraightLineStroke(
+            QPoint(50, 200), QPoint(350, 200), line_width=100
+        )
+        thick_ruler = AxisAlignedRulerStroke(
+            QPoint(50, 200), QPoint(350, 200), is_vertical=False, line_width=100
         )
 
-        # Cursor at y=118 with base radius=10 misses a 3px line, but hits a 23px line (eff=20)
-        res_line = subtract_capsule_from_stroke(
-            thick_line, QPoint(100, 118), QPoint(100, 118), 10.0
+        # 1. Tiny 2px eraser nibbling the top rim (y=151) removes ONLY ~2px, leaving the rest intact
+        nibbled = subtract_capsule_from_stroke(
+            thick_fh, QPoint(200, 151), QPoint(200, 151), 2.0
         )
-        assert res_line.modified is True
-        assert len(res_line.fragments) == 2
-        for frag in res_line.fragments:
-            assert isinstance(frag, StraightLineStroke)
-            assert frag.line_width == 23
-            assert frag.hit_test(QPoint(100, 118), 10.0) is False
+        assert nibbled.modified is True
+        assert len(nibbled.fragments) == 1
+        carved_fh = nibbled.fragments[0]
+        assert isinstance(carved_fh, CarvedStroke)
+        assert carved_fh.style_kind is StrokeStyleKind.FREEHAND
+        assert carved_fh.line_width == 100
+        assert carved_fh.hit_test(QPoint(200, 151), 0.0) is False
+        assert carved_fh.hit_test(QPoint(200, 156), 0.0) is True
+        assert carved_fh.hit_test(QPoint(200, 200), 0.0) is True
+        assert carved_fh.hit_test(QPoint(200, 248), 0.0) is True
 
-        res_ruler = subtract_capsule_from_stroke(
-            thick_ruler, QPoint(100, 200), QPoint(100, 200), 10.0
+        # 2. Small (2px) vs large (35px) hole punched in center differs strictly by eraser radius
+        small_hole_res = subtract_capsule_from_stroke(
+            thick_line, QPoint(200, 200), QPoint(200, 200), 2.0
         )
-        assert res_ruler.modified is True
-        assert len(res_ruler.fragments) == 2
+        assert small_hole_res.modified is True
+        assert len(small_hole_res.fragments) == 1
+        small_holed = small_hole_res.fragments[0]
+        assert isinstance(small_holed, CarvedStroke)
+        assert small_holed.style_kind is StrokeStyleKind.STRAIGHT_LINE
+        assert small_holed.hit_test(QPoint(200, 200), 0.0) is False
+        assert small_holed.hit_test(QPoint(200, 204), 0.0) is True
+        assert small_holed.hit_test(QPoint(220, 200), 0.0) is True
+        # Clicking strictly inside the already-erased 2px hole is a clean no-op
+        noop_inside_hole = subtract_capsule_from_stroke(
+            small_holed, QPoint(200, 200), QPoint(200, 200), 1.0
+        )
+        assert noop_inside_hole.modified is False
+
+        big_hole_res = subtract_capsule_from_stroke(
+            thick_line, QPoint(200, 200), QPoint(200, 200), 35.0
+        )
+        assert big_hole_res.modified is True
+        assert len(big_hole_res.fragments) == 1
+        big_holed = big_hole_res.fragments[0]
+        assert isinstance(big_holed, CarvedStroke)
+        assert big_holed.hit_test(QPoint(200, 200), 0.0) is False
+        assert big_holed.hit_test(QPoint(200, 225), 0.0) is False
+        assert big_holed.hit_test(QPoint(225, 200), 0.0) is False
+        assert big_holed.hit_test(QPoint(200, 240), 0.0) is True
+
+        # 3. Sweeping a 2px eraser completely across a 100px ruler splits into 2 islands ~4px apart
+        split_ruler = subtract_capsule_from_stroke(
+            thick_ruler, QPoint(200, 120), QPoint(200, 280), 2.0
+        )
+        assert split_ruler.modified is True
+        assert len(split_ruler.fragments) == 2
         assert all(
-            isinstance(f, AxisAlignedRulerStroke) and f.line_width == 19
-            for f in res_ruler.fragments
+            isinstance(f, CarvedStroke)
+            and f.style_kind is StrokeStyleKind.RULER
+            and f.line_width == 100
+            for f in split_ruler.fragments
         )
+        carved_islands = [
+            f for f in split_ruler.fragments if isinstance(f, CarvedStroke)
+        ]
+        assert len(carved_islands) == 2
+        left_island, right_island = sorted(
+            carved_islands, key=lambda s: s.bounding_rect().left()
+        )
+        # Gap between islands matches 2px*2 = 4px (NOT 100px!)
+        gap_px = (
+            right_island.fill_path.boundingRect().left()
+            - left_island.fill_path.boundingRect().right()
+        )
+        assert 3.5 <= gap_px <= 4.5
+        # Whole-stroke hit-test targets each island independently
+        assert left_island.hit_test(QPoint(100, 200), 5.0) is True
+        assert right_island.hit_test(QPoint(100, 200), 5.0) is False
 
-        res_fh = subtract_capsule_from_stroke(
-            thick_fh, QPoint(100, 300), QPoint(100, 300), 10.0
+        # 4. MarkingVisibilityState preserves ADR 13 per-category hiding on CarvedStroke
+        assert (
+            MarkingVisibilityState(hide_pen=True).is_stroke_visible(carved_fh) is False
         )
-        assert res_fh.modified is True
-        assert len(res_fh.fragments) == 2
-        assert all(
-            isinstance(f, FreehandStroke) and f.line_width == 15
-            for f in res_fh.fragments
+        assert (
+            MarkingVisibilityState(hide_rulers=True).is_stroke_visible(carved_fh)
+            is True
         )
+        assert (
+            MarkingVisibilityState(hide_rulers=True).is_stroke_visible(left_island)
+            is False
+        )
+        assert (
+            MarkingVisibilityState(hide_pen=True).is_stroke_visible(left_island) is True
+        )
+        mon1 = QRect(0, 0, 400, 300)
+        carved_xhair = subtract_capsule_from_stroke(
+            FullscreenCrosshairStroke(
+                QPoint(200, 150), line_width=50, screen_bounds=mon1
+            ),
+            QPoint(200, 150),
+            QPoint(200, 150),
+            4.0,
+        ).fragments[0]
+        assert isinstance(carved_xhair, CarvedStroke)
+        assert carved_xhair.style_kind is StrokeStyleKind.CROSSHAIR
+        assert (
+            MarkingVisibilityState(hide_crosshairs=True).is_stroke_visible(carved_xhair)
+            is False
+        )
+        assert carved_xhair.hit_test(QPoint(420, 150), 12.0) is False
 
     def test_stroke_size_controller_validation_wheel_and_alt_right_resize(self) -> None:
         changes: list[int] = []

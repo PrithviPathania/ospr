@@ -33,6 +33,7 @@ from ospr.history.commands import (
 )
 from ospr.history.undo_redo_history import UndoRedoHistory
 from ospr.models.axis_aligned_ruler_stroke import AxisAlignedRulerStroke
+from ospr.models.carved_stroke import CarvedStroke, StrokeStyleKind
 from ospr.models.crosshair_segment_stroke import CrosshairSegmentStroke
 from ospr.models.freehand_stroke import FreehandStroke
 from ospr.models.fullscreen_crosshair_stroke import FullscreenCrosshairStroke
@@ -93,6 +94,17 @@ class MarkingVisibilityState:
         """Return True if ``stroke`` should currently be rendered and erasable."""
         if self.hide_all:
             return False
+        if isinstance(stroke, CarvedStroke):
+            if stroke.style_kind in (
+                StrokeStyleKind.FREEHAND,
+                StrokeStyleKind.STRAIGHT_LINE,
+            ):
+                return not self.hide_pen
+            if stroke.style_kind is StrokeStyleKind.RULER:
+                return not self.hide_rulers
+            if stroke.style_kind is StrokeStyleKind.CROSSHAIR:
+                return not self.hide_crosshairs
+            return True
         if isinstance(stroke, (FreehandStroke, StraightLineStroke)):
             return not self.hide_pen
         if isinstance(stroke, AxisAlignedRulerStroke):
@@ -112,7 +124,17 @@ class MarkingVisibilityState:
         new_hide_rulers: bool = self.hide_rulers
         new_hide_crosshairs: bool = self.hide_crosshairs
 
-        if isinstance(stroke, (FreehandStroke, StraightLineStroke)):
+        if isinstance(stroke, CarvedStroke):
+            if stroke.style_kind in (
+                StrokeStyleKind.FREEHAND,
+                StrokeStyleKind.STRAIGHT_LINE,
+            ):
+                new_hide_pen = False
+            elif stroke.style_kind is StrokeStyleKind.RULER:
+                new_hide_rulers = False
+            elif stroke.style_kind is StrokeStyleKind.CROSSHAIR:
+                new_hide_crosshairs = False
+        elif isinstance(stroke, (FreehandStroke, StraightLineStroke)):
             new_hide_pen = False
         elif isinstance(stroke, AxisAlignedRulerStroke):
             new_hide_rulers = False
@@ -536,7 +558,13 @@ class ScreenDrawingOverlayWindow(QWidget):
         visible_crosshairs: list[Stroke] = [
             stroke
             for stroke in self._history.strokes
-            if isinstance(stroke, (FullscreenCrosshairStroke, CrosshairSegmentStroke))
+            if (
+                isinstance(stroke, (FullscreenCrosshairStroke, CrosshairSegmentStroke))
+                or (
+                    isinstance(stroke, CarvedStroke)
+                    and stroke.style_kind is StrokeStyleKind.CROSSHAIR
+                )
+            )
             and self._visibility.is_stroke_visible(stroke)
         ]
         if visible_crosshairs:
@@ -969,6 +997,8 @@ class ScreenDrawingOverlayWindow(QWidget):
 
     def _stroke_bounding_rect(self, stroke: Stroke) -> QRect | None:
         """Return the padded bounding QRect of a stroke, or None if it spans the full canvas."""
+        if isinstance(stroke, CarvedStroke):
+            return stroke.bounding_rect(_DIRTY_RECT_PADDING)
         if isinstance(stroke, FreehandStroke):
             return stroke.bounding_rect(
                 FullscreenCrosshairTool.strip_padding_for_width(
@@ -1901,7 +1931,31 @@ class ScreenDrawingOverlayWindow(QWidget):
             if bounds is not None and not bounds.intersects(dirty_rect):
                 continue
 
-            if isinstance(stroke, FreehandStroke):
+            if isinstance(stroke, CarvedStroke):
+                if stroke.style_kind is StrokeStyleKind.FREEHAND:
+                    painter.fillPath(stroke.fill_path, self._pen_freehand.color())
+                elif stroke.style_kind is StrokeStyleKind.STRAIGHT_LINE:
+                    painter.fillPath(stroke.fill_path, self._pen_straight.color())
+                elif stroke.style_kind is StrokeStyleKind.RULER:
+                    painter.fillPath(stroke.fill_path, self._pen_ruler.color())
+                elif stroke.style_kind is StrokeStyleKind.CROSSHAIR:
+                    if self._pen_crosshair.color().alpha() <= 0:
+                        continue
+                    if stroke.screen_bounds is not None:
+                        painter.save()
+                        try:
+                            painter.setClipRect(
+                                stroke.screen_bounds,
+                                Qt.ClipOperation.IntersectClip,
+                            )
+                            painter.fillPath(
+                                stroke.fill_path, self._pen_crosshair.color()
+                            )
+                        finally:
+                            painter.restore()
+                    else:
+                        painter.fillPath(stroke.fill_path, self._pen_crosshair.color())
+            elif isinstance(stroke, FreehandStroke):
                 if stroke.line_width == self._pen_freehand.width():
                     painter.setPen(self._pen_freehand)
                 else:

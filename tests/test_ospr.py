@@ -2365,6 +2365,100 @@ class TestPenAndRulerSizingIntegration(OsprTestCase):
                 )
             )
 
+    def test_rendered_section_eraser_carves_wide_strokes_at_eraser_radius(
+        self,
+    ) -> None:
+        overlay = ScreenDrawingOverlayWindow()
+        overlay.setWindowFlags(Qt.WindowType.Widget)
+        overlay.resize(500, 360)
+        wide_pen = FreehandStroke(
+            points=(QPoint(60, 100), QPoint(420, 100)),
+            line_width=100,
+        )
+        wide_ruler = AxisAlignedRulerStroke(
+            QPoint(60, 260), QPoint(420, 260), is_vertical=False, line_width=100
+        )
+        overlay.history.add_stroke(wide_pen)
+        overlay.history.add_stroke(wide_ruler)
+        overlay.set_active_tool(ToolType.SECTION_ERASER)
+
+        # Carve a tiny 2px-radius hole at x=160 and a large 30px-radius hole at x=320
+        overlay.set_section_eraser_radius(2.0)
+        for pos in (QPointF(160, 100), QPointF(160, 260)):
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    pos,
+                    pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            overlay.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    pos,
+                    pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+
+        overlay.set_section_eraser_radius(30.0)
+        for pos in (QPointF(320, 100), QPointF(320, 260)):
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    pos,
+                    pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            overlay.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    pos,
+                    pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+
+        overlay.set_active_tool(None)
+        img = overlay.grab().toImage()
+
+        for y_center in (100, 260):
+            # Inside both holes is completely transparent
+            self.assertEqual(img.pixelColor(160, y_center).alpha(), 0)
+            self.assertEqual(img.pixelColor(320, y_center).alpha(), 0)
+
+            # Vertical transparent span at x=160 (~4px) is dramatically smaller than at x=320 (~60px)
+            small_clear = sum(
+                1
+                for y in range(y_center - 45, y_center + 46)
+                if img.pixelColor(160, y).alpha() == 0
+            )
+            large_clear = sum(
+                1
+                for y in range(y_center - 45, y_center + 46)
+                if img.pixelColor(320, y).alpha() == 0
+            )
+            self.assertLessEqual(small_clear, 6)
+            self.assertGreaterEqual(large_clear, 54)
+            # Outer rim at x=160 stays solid above and below the tiny 2px hole
+            self.assertGreater(img.pixelColor(160, y_center - 30).alpha(), 200)
+            self.assertGreater(img.pixelColor(160, y_center + 30).alpha(), 200)
+
+        # Undo four times restores original untouched wide strokes
+        for _ in range(4):
+            overlay.undo()
+        self.assertEqual(overlay.history.strokes, (wide_pen, wide_ruler))
+
 
 if __name__ == "__main__":
     unittest.main()
