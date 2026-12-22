@@ -165,19 +165,21 @@ On multi-monitor setups, passive crosshair previews, stamped crosshairs (from `2
 
 ![OSPR dual-monitor synthetic grid showing 2 px, 50 px, and 3600 px crosshairs stamped on Monitor 1 clipped cleanly at the Monitor 1 / Monitor 2 seam with zero bleed](docs/images/guide/07-single-screen-crosshair-bounds.png)
 
-### 8. Radius-Based Eraser & Undo / Redo History (`F3`)
+### 8. Whole-Stroke Eraser & Undo / Redo History (`F3`)
 
-Select **Eraser** to display a dashed red `18 px` hit-radius ring around the pointer. Click or drag across any visible stroke—freehand curves, straight lines, rulers, or crosshairs on the active monitor—to sweep them away as a **single undoable batch**. Click **Undo** or **Redo** on the toolbar (intentionally button-only so `Ctrl+Z`/`Ctrl+Y` stay free for underlying apps), or press **`F3`** / **Clear All** to clear the canvas as one reversible command.
+Select **Eraser (Whole Stroke)** (distinguished by the three-star eraser icon) to display a dashed red `18 px` hit-radius ring around the pointer. Click or drag across any visible stroke—freehand curves, straight lines, rulers, or crosshairs on the active monitor—to sweep them away as a **single undoable batch**. Click **Undo** or **Redo** on the toolbar (intentionally button-only so `Ctrl+Z`/`Ctrl+Y` stay free for underlying apps), or press **`F3`** / **Clear All** to clear the canvas as one reversible command.
 
-![OSPR Eraser workflow showing the 18 px dashed red cursor ring sweeping across mixed strokes on the left and the cleanly erased canvas ready for single-click Undo on the right](docs/images/guide/08-eraser-and-undo-redo.png)
+![OSPR Whole-Stroke Eraser workflow with the three-star eraser icon active, 18 px dashed red cursor ring sweeping across mixed strokes on the left, and deleted whole strokes ready for single-click Undo on the right](docs/images/guide/08-eraser-and-undo-redo.png)
 
 ### 9. Partial-Stroke Section Eraser & Radius Controls
 
-Select **Section Eraser** (original eraser icon, below the three-star **Whole-Stroke Eraser** button) to display a dual amber/white preview ring (default `12 px`). Dragging sweeps a continuous capsule across freehand curves, straight lines, axis-aligned rulers, and crosshairs (materializing crosshairs into bounded segments while respecting monitor bounds, live opacity, and visibility toggles) with zero scalloped remnants—committing every split in a drag as a single undoable `ReplaceStrokesCommand`. Adjust the radius smoothly between **`2 px` and `200 px`** using the **right-click radius slider**, **mouse wheel scroll** (without `Ctrl`, `±2 px`), or **`Alt + Right-Click` drag** (outward enlarges, inward shrinks, `Esc` cancels).
+Select **Section Eraser** (the original eraser icon, directly below the three-star **Whole-Stroke Eraser** button) to display a dual amber/white preview ring (default `12 px`). Dragging sweeps a continuous capsule across visible freehand curves, straight lines, axis-aligned rulers, and crosshairs—materializing crosshairs into bounded `CrosshairSegmentStroke` segments while preserving monitor bounds, live opacity, and visibility toggles—with zero scalloped remnants, committing every split in a drag as a single undoable `ReplaceStrokesCommand`. Resize the radius smoothly between **`2 px` and `200 px`** using any of three synced controls:
 
-![Before partial-stroke section erasing showing mixed vector strokes, the three-star whole-stroke eraser icon alongside the original section eraser icon, and the default 12 px dual preview ring](docs/assets/adr04-section-eraser-before.png)
+- **Right-click UI slider:** Right-click **Section Eraser** on the toolbar to open the left-anchored **Section Eraser Radius** slider flyout without toggling the active tool (`Esc` dismisses).
+- **Mouse-wheel scroll:** While **Section Eraser** is active, scroll the mouse wheel *(without `Ctrl`)* to adjust the radius in `±2 px` steps.
+- **`Alt + Right-Click` drag:** While **Section Eraser** is active, hold `Alt` + Right-Click and drag **outward** to enlarge or **inward** to shrink the preview ring live without erasing strokes (`Esc` cancels and restores the starting radius).
 
-![After partial-stroke section erasing showing clean vector cuts across all stroke types, materialized crosshair segments, the resized 34 px preview ring, and the open left-anchored Section Eraser Radius slider](docs/assets/adr04-section-eraser-after.png)
+![OSPR Section Eraser workflow comparing the default 12 px dual amber/white ring and sweep path on the left with clean partial vector cuts, materialized crosshair segments, resized 34 px ring, and open Section Eraser Radius slider next to both distinct eraser icons on the right](docs/images/guide/09-section-eraser-and-radius-controls.png)
 
 ## Platform Caveats
 
