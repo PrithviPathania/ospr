@@ -8,7 +8,11 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QPoint, QPointF, QRect
 from PySide6.QtGui import QPainterPath
 
-from ospr.models.stroke import Stroke
+from ospr.models.stroke import (
+    DEFAULT_STROKE_LINE_WIDTH,
+    Stroke,
+    extra_stroke_half_width,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,9 +21,12 @@ class FreehandStroke(Stroke):
 
     points: tuple[QPoint, ...] = field(default_factory=tuple)
     painter_path: QPainterPath = field(default_factory=QPainterPath, compare=False)
+    line_width: int = DEFAULT_STROKE_LINE_WIDTH
 
     def __post_init__(self) -> None:
-        """Build a smooth QPainterPath from points if one was not provided."""
+        """Validate ``line_width`` and build a smooth QPainterPath if not provided."""
+        if self.line_width < 1:
+            raise ValueError("line_width must be at least 1 pixel")
         if self.painter_path.isEmpty() and self.points:
             object.__setattr__(
                 self,
@@ -94,6 +101,9 @@ class FreehandStroke(Stroke):
         if number_of_points < 2:
             return False
 
+        effective_radius: float = search_radius + extra_stroke_half_width(
+            self.line_width, DEFAULT_STROKE_LINE_WIDTH
+        )
         for point_index in range(number_of_points - 1):
             segment_start_point: QPoint = self.points[point_index]
             segment_end_point: QPoint = self.points[point_index + 1]
@@ -104,7 +114,7 @@ class FreehandStroke(Stroke):
                     segment_end_point=segment_end_point,
                 )
             )
-            if distance_to_segment <= search_radius:
+            if distance_to_segment <= effective_radius:
                 return True
 
         return False

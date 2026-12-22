@@ -284,6 +284,8 @@ class TestCrosshairCtrlScrollZoom(OsprTestCase):
             self.assertEqual(
                 overlay.section_eraser_radius, DEFAULT_SECTION_ERASER_RADIUS
             )
+            self.assertEqual(overlay.pen_line_width, 3)
+            self.assertEqual(overlay.ruler_line_width, 3)
 
         # 3. CROSSHAIR without Ctrl modifier -> ignored
         overlay.set_active_tool(ToolType.CROSSHAIR)
@@ -2057,6 +2059,405 @@ class TestSectionEraserIntegration(OsprTestCase):
 
         # SectionEraserTool export smoke check
         self.assertIsInstance(overlay.section_eraser_tool, SectionEraserTool)
+
+
+class TestPenAndRulerSizingIntegration(OsprTestCase):
+    """GUI and integration tests for ADR 16 pen/ruler size sliders, scroll, and Alt+Right-Drag."""
+
+    def _create_app(self) -> OsprApplication:
+        hotkey_listener = GlobalHotkeyListener(
+            listener_factory=lambda **kw: _FakeDaemonListener(**kw)
+        )
+        return OsprApplication(hotkey_listener=hotkey_listener)
+
+    def test_pen_and_ruler_sliders_wheel_alt_right_drag_and_history_safety(
+        self,
+    ) -> None:
+        app = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        self.addCleanup(toolbar.close)
+        self.addCleanup(overlay.close)
+
+        toolbar.move(420, 120)
+        toolbar.show()
+        overlay.resize(400, 300)
+        self.qt_app.processEvents()
+
+        # Verify Draw & Ruler popups carry size sliders above hide checkboxes
+        draw_popup = toolbar.draw_context_popup
+        ruler_popup = toolbar.ruler_context_popup
+        assert draw_popup.size_slider is not None
+        assert draw_popup.size_value_label is not None
+        assert ruler_popup.size_slider is not None
+        assert ruler_popup.size_value_label is not None
+        self.assertEqual(draw_popup.size_slider.value(), 3)
+        self.assertEqual(draw_popup.size_value_label.text(), "3 px")
+        self.assertEqual(ruler_popup.size_slider.value(), 3)
+        self.assertEqual(ruler_popup.size_value_label.text(), "3 px")
+
+        # Adjusting sliders syncs overlay without mutating UndoRedoHistory
+        draw_popup.size_slider.setValue(18)
+        ruler_popup.size_slider.setValue(12)
+        self.assertEqual(overlay.pen_line_width, 18)
+        self.assertEqual(overlay.ruler_line_width, 12)
+        self.assertFalse(app.history.can_undo)
+        self.assertFalse(app.history.can_redo)
+
+        # Mouse wheel (without Ctrl) updates active tool size & syncs slider
+        toolbar.draw_button.click()
+        overlay.wheelEvent(
+            _make_wheel_event(
+                QPointF(150, 150), 240, modifiers=Qt.KeyboardModifier.NoModifier
+            )
+        )
+        self.assertEqual(overlay.pen_line_width, 20)
+        self.assertEqual(draw_popup.size_slider.value(), 20)
+
+        # Alt + Right-Click drag resizes Pen live; Esc cancels & restores pre-drag width
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(200, 150),
+                QPointF(200, 150),
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.AltModifier,
+            )
+        )
+        self.assertTrue(overlay.pen_size_controller.is_resizing)
+        overlay.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(220, 150),  # dx=30 -> diameter 60
+                QPointF(220, 150),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.AltModifier,
+            )
+        )
+        self.assertEqual(overlay.pen_line_width, 60)
+        self.assertEqual(draw_popup.size_slider.value(), 60)
+        self.assertEqual(app.history.strokes, ())
+
+        overlay.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier
+            )
+        )
+        self.assertFalse(overlay.pen_size_controller.is_resizing)
+        self.assertEqual(overlay.pen_line_width, 20)
+        self.assertEqual(draw_popup.size_slider.value(), 20)
+
+        # Drawing commits a FreehandStroke carrying line_width=20
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(50, 80),
+                QPointF(50, 80),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(200, 80),
+                QPointF(200, 80),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay.mouseReleaseEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(200, 80),
+                QPointF(200, 80),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        committed_pen = app.history.strokes[-1]
+        self.assertIsInstance(committed_pen, FreehandStroke)
+        assert isinstance(committed_pen, FreehandStroke)
+        self.assertEqual(committed_pen.line_width, 20)
+
+        # Ruler wheel + Alt + Right-Click release keeps resized width and stamps wide ruler
+        toolbar.ruler_button.click()
+        overlay.wheelEvent(
+            _make_wheel_event(
+                QPointF(150, 150), 120, modifiers=Qt.KeyboardModifier.NoModifier
+            )
+        )
+        self.assertEqual(overlay.ruler_line_width, 13)
+        self.assertEqual(ruler_popup.size_slider.value(), 13)
+
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(200, 200),
+                QPointF(200, 200),
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.AltModifier,
+            )
+        )
+        overlay.mouseReleaseEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(214, 200),  # round(13 / 2.0)=6 -> dx=20 -> diameter=40
+                QPointF(214, 200),
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.AltModifier,
+            )
+        )
+        self.assertEqual(overlay.ruler_line_width, 40)
+        self.assertEqual(ruler_popup.size_slider.value(), 40)
+
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(40, 220),
+                QPointF(40, 220),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay.mouseReleaseEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(240, 220),
+                QPointF(240, 220),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        committed_ruler = app.history.strokes[-1]
+        self.assertIsInstance(committed_ruler, AxisAlignedRulerStroke)
+        assert isinstance(committed_ruler, AxisAlignedRulerStroke)
+        self.assertEqual(committed_ruler.line_width, 40)
+
+    def test_rendered_pen_and_ruler_widths_scale_visibly_and_stay_independent(
+        self,
+    ) -> None:
+        overlay = ScreenDrawingOverlayWindow()
+        overlay.setWindowFlags(Qt.WindowType.Widget)
+        overlay.resize(400, 300)
+        overlay.history.add_stroke(
+            StraightLineStroke(QPoint(40, 60), QPoint(320, 60), line_width=3)
+        )
+        overlay.history.add_stroke(
+            StraightLineStroke(QPoint(40, 140), QPoint(320, 140), line_width=24)
+        )
+        overlay.history.add_stroke(
+            AxisAlignedRulerStroke(QPoint(40, 220), QPoint(320, 220), line_width=20)
+        )
+
+        # Changing live pen/ruler sizes does not retroactively mutate existing strokes
+        overlay.set_pen_line_width(40)
+        overlay.set_ruler_line_width(4)
+
+        img = overlay.grab().toImage()
+
+        def thickness_at(y_center: int) -> int:
+            return sum(
+                1
+                for y in range(max(0, y_center - 25), min(300, y_center + 26))
+                if img.pixelColor(180, y).alpha() > 100
+            )
+
+        thin_h = thickness_at(60)
+        thick_h = thickness_at(140)
+        ruler_h = thickness_at(220)
+        self.assertLessEqual(thin_h, 5)
+        self.assertGreaterEqual(thick_h, 22)
+        self.assertGreaterEqual(ruler_h, 18)
+
+    def test_draw_mid_drag_resize_and_width_change_repaint_active_stroke(
+        self,
+    ) -> None:
+        overlay = ScreenDrawingOverlayWindow()
+        overlay.setWindowFlags(Qt.WindowType.Widget)
+        overlay.resize(600, 400)
+        overlay.set_active_tool(ToolType.DRAW)
+
+        dirty_rects: list[QRect] = []
+        original_update_dirty_rect = overlay._update_dirty_rect
+
+        def capture_dirty_rect(rect: QRect) -> None:
+            if not rect.isEmpty():
+                dirty_rects.append(QRect(rect))
+            original_update_dirty_rect(rect)
+
+        with patch.object(
+            overlay, "_update_dirty_rect", side_effect=capture_dirty_rect
+        ):
+            # Begin a left-drag straight/freehand stroke spanning x=40..320
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(40, 120),
+                    QPointF(40, 120),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            overlay.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    QPointF(320, 120),
+                    QPointF(320, 120),
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+
+            # Mid-drag wheel scroll widens stroke and must repaint from drag start to cursor
+            dirty_rects.clear()
+            overlay.wheelEvent(
+                _make_wheel_event(
+                    QPointF(320, 120), 120, modifiers=Qt.KeyboardModifier.NoModifier
+                )
+            )
+            self.assertEqual(overlay.pen_line_width, 4)
+            self.assertTrue(
+                any(
+                    r.contains(QPoint(40, 120)) and r.contains(QPoint(320, 120))
+                    for r in dirty_rects
+                )
+            )
+
+            # Mid-drag programmatic width change must also repaint the active stroke bounds
+            dirty_rects.clear()
+            overlay.set_pen_line_width(24)
+            self.assertTrue(
+                any(
+                    r.contains(QPoint(40, 120)) and r.contains(QPoint(320, 120))
+                    for r in dirty_rects
+                )
+            )
+
+            # Alt + Right-Click during an active drag cancels and repaints the abandoned path
+            dirty_rects.clear()
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(320, 120),
+                    QPointF(320, 120),
+                    Qt.MouseButton.RightButton,
+                    Qt.MouseButton.RightButton,
+                    Qt.KeyboardModifier.AltModifier,
+                )
+            )
+            self.assertTrue(overlay.pen_size_controller.is_resizing)
+            self.assertTrue(
+                any(
+                    r.contains(QPoint(40, 120)) and r.contains(QPoint(320, 120))
+                    for r in dirty_rects
+                )
+            )
+
+    def test_rendered_section_eraser_carves_wide_strokes_at_eraser_radius(
+        self,
+    ) -> None:
+        overlay = ScreenDrawingOverlayWindow()
+        overlay.setWindowFlags(Qt.WindowType.Widget)
+        overlay.resize(500, 360)
+        wide_pen = FreehandStroke(
+            points=(QPoint(60, 100), QPoint(420, 100)),
+            line_width=100,
+        )
+        wide_ruler = AxisAlignedRulerStroke(
+            QPoint(60, 260), QPoint(420, 260), is_vertical=False, line_width=100
+        )
+        overlay.history.add_stroke(wide_pen)
+        overlay.history.add_stroke(wide_ruler)
+        overlay.set_active_tool(ToolType.SECTION_ERASER)
+
+        # Carve a tiny 2px-radius hole at x=160 and a large 30px-radius hole at x=320
+        overlay.set_section_eraser_radius(2.0)
+        for pos in (QPointF(160, 100), QPointF(160, 260)):
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    pos,
+                    pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            overlay.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    pos,
+                    pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+
+        overlay.set_section_eraser_radius(30.0)
+        for pos in (QPointF(320, 100), QPointF(320, 260)):
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    pos,
+                    pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            overlay.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    pos,
+                    pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+
+        overlay.set_active_tool(None)
+        img = overlay.grab().toImage()
+
+        for y_center in (100, 260):
+            # Inside both holes is completely transparent
+            self.assertEqual(img.pixelColor(160, y_center).alpha(), 0)
+            self.assertEqual(img.pixelColor(320, y_center).alpha(), 0)
+
+            # Vertical transparent span at x=160 (~4px) is dramatically smaller than at x=320 (~60px)
+            small_clear = sum(
+                1
+                for y in range(y_center - 45, y_center + 46)
+                if img.pixelColor(160, y).alpha() == 0
+            )
+            large_clear = sum(
+                1
+                for y in range(y_center - 45, y_center + 46)
+                if img.pixelColor(320, y).alpha() == 0
+            )
+            self.assertLessEqual(small_clear, 6)
+            self.assertGreaterEqual(large_clear, 54)
+            # Outer rim at x=160 stays solid above and below the tiny 2px hole
+            self.assertGreater(img.pixelColor(160, y_center - 30).alpha(), 200)
+            self.assertGreater(img.pixelColor(160, y_center + 30).alpha(), 200)
+
+        # Undo four times restores original untouched wide strokes
+        for _ in range(4):
+            overlay.undo()
+        self.assertEqual(overlay.history.strokes, (wide_pen, wide_ruler))
 
 
 if __name__ == "__main__":

@@ -16,6 +16,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ospr.models.stroke import (
+    DEFAULT_STROKE_LINE_WIDTH,
+    MAX_STROKE_LINE_WIDTH,
+    MIN_STROKE_LINE_WIDTH,
+)
 from ospr.overlay.screen_drawing_overlay_window import MarkingVisibilityState
 from ospr.toolbar.tool_context_popup import SectionEraserPopup, ToolContextPopup
 from ospr.tools.drawing_tool import ToolType
@@ -136,6 +141,8 @@ class FloatingToolbarWindow(QWidget):
     redo_requested: Signal = Signal()
     clear_all_requested: Signal = Signal()
     crosshair_opacity_changed: Signal = Signal(int)
+    pen_size_changed: Signal = Signal(int)
+    ruler_size_changed: Signal = Signal(int)
     section_eraser_radius_changed: Signal = Signal(int)
     hide_all_toggled: Signal = Signal(bool)
     hide_pen_toggled: Signal = Signal(bool)
@@ -309,13 +316,13 @@ class FloatingToolbarWindow(QWidget):
         self._draw_button: QPushButton = self._create_toolbar_button(
             "draw.svg",
             "Draw",
-            "Draw (F1) — Hold Shift for 45° straight lines, Right-click to hide (click again to deselect)",
+            "Draw (F1) — Hold Shift for 45° straight lines; Scroll / Alt+Right-Drag / Right-click for size & hide (click again to deselect)",
             checkable=True,
         )
         self._ruler_button: QPushButton = self._create_toolbar_button(
             "ruler.svg",
             "Ruler",
-            "Ruler (F2) — Hold Shift for vertical (physical px), Right-click to hide (click again to deselect)",
+            "Ruler (F2) — Hold Shift for vertical (physical px); Scroll / Alt+Right-Drag / Right-click for size & hide (click again to deselect)",
             checkable=True,
         )
         self._crosshair_button: QPushButton = self._create_toolbar_button(
@@ -385,15 +392,25 @@ class FloatingToolbarWindow(QWidget):
             checkable=False,
         )
 
-        # Shared left-anchored right-click flyout menus (ADRs 12 & 13)
+        # Shared left-anchored right-click flyout menus (ADRs 12, 13 & 16)
         self._draw_context_popup: ToolContextPopup = ToolContextPopup(
             "Hide Pen (F6)",
-            include_opacity_slider=False,
+            include_size_slider=True,
+            size_slider_title="Pen Size",
+            initial_size=DEFAULT_STROKE_LINE_WIDTH,
+            min_size=MIN_STROKE_LINE_WIDTH,
+            max_size=MAX_STROKE_LINE_WIDTH,
+            accent_color="#ef4444",
             parent=self,
         )
         self._ruler_context_popup: ToolContextPopup = ToolContextPopup(
             "Hide Rulers (F7)",
-            include_opacity_slider=False,
+            include_size_slider=True,
+            size_slider_title="Ruler Size",
+            initial_size=DEFAULT_STROKE_LINE_WIDTH,
+            min_size=MIN_STROKE_LINE_WIDTH,
+            max_size=MAX_STROKE_LINE_WIDTH,
+            accent_color="#0ea5e9",
             parent=self,
         )
         self._crosshair_context_popup: ToolContextPopup = ToolContextPopup(
@@ -448,7 +465,9 @@ class FloatingToolbarWindow(QWidget):
         )
 
         self._draw_context_popup.hide_toggled.connect(self.hide_pen_toggled.emit)
+        self._draw_context_popup.size_changed.connect(self.pen_size_changed.emit)
         self._ruler_context_popup.hide_toggled.connect(self.hide_rulers_toggled.emit)
+        self._ruler_context_popup.size_changed.connect(self.ruler_size_changed.emit)
         self._crosshair_context_popup.hide_toggled.connect(
             self.hide_crosshairs_toggled.emit
         )
@@ -615,6 +634,14 @@ class FloatingToolbarWindow(QWidget):
     def set_crosshair_opacity(self, opacity_percent: int) -> None:
         """Synchronize the crosshair opacity slider readout without emitting signals."""
         self._crosshair_context_popup.set_opacity(opacity_percent)
+
+    def set_pen_size(self, line_width: int | float) -> None:
+        """Synchronize the pen-size slider readout without emitting signals."""
+        self._draw_context_popup.set_stroke_size(line_width)
+
+    def set_ruler_size(self, line_width: int | float) -> None:
+        """Synchronize the ruler-size slider readout without emitting signals."""
+        self._ruler_context_popup.set_stroke_size(line_width)
 
     def set_section_eraser_radius(self, radius: float) -> None:
         """Synchronize the section-eraser radius slider readout without emitting signals."""

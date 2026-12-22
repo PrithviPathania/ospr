@@ -6,7 +6,11 @@ from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPoint
 
-from ospr.models.stroke import Stroke
+from ospr.models.stroke import (
+    DEFAULT_STROKE_LINE_WIDTH,
+    Stroke,
+    extra_stroke_half_width,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +20,13 @@ class AxisAlignedRulerStroke(Stroke):
     start_point: QPoint = field(default_factory=QPoint)
     end_point: QPoint = field(default_factory=QPoint)
     is_vertical: bool = False
+    line_width: int = DEFAULT_STROKE_LINE_WIDTH
+
+    def __post_init__(self) -> None:
+        if self.line_width < 1:
+            raise ValueError("line_width must be at least 1 pixel")
+        object.__setattr__(self, "start_point", QPoint(self.start_point))
+        object.__setattr__(self, "end_point", QPoint(self.end_point))
 
     @property
     def pixel_distance(self) -> int:
@@ -36,8 +47,11 @@ class AxisAlignedRulerStroke(Stroke):
             search_radius: The maximum distance in pixels to consider an intersection.
 
         Returns:
-            True if the ruler segment is within the search radius of the cursor, False otherwise.
+            True if the ruler segment is within the effective radius of the cursor, False otherwise.
         """
+        effective_radius: float = search_radius + extra_stroke_half_width(
+            self.line_width, DEFAULT_STROKE_LINE_WIDTH
+        )
         distance_to_segment: float = (
             self._calculate_distance_from_point_to_line_segment(
                 point=cursor_position,
@@ -45,4 +59,4 @@ class AxisAlignedRulerStroke(Stroke):
                 segment_end_point=self.end_point,
             )
         )
-        return distance_to_segment <= search_radius
+        return distance_to_segment <= effective_radius
