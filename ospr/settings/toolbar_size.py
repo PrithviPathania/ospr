@@ -1,12 +1,33 @@
-"""Toolbar size presets, integer metrics, and viewport clamping helpers (ADR 8)."""
+"""Toolbar size presets, custom scale math, and viewport clamping helpers (ADR 8)."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint, QRect, QSize
 
-from ospr.settings.models import ToolbarSize
+from ospr.settings.models import (
+    DEFAULT_TOOLBAR_SCALE_PERCENT,
+    MAX_TOOLBAR_SCALE_PERCENT,
+    MIN_TOOLBAR_SCALE_PERCENT,
+    ToolbarSize,
+)
+
+# Minimum safe dimensions so every button (including Settings) and the drag handle
+# remain reliably clickable and readable even at the 50% floor (WCAG 2.2 SC 2.5.8).
+MIN_BUTTON_SIZE: int = 24
+MIN_BUTTON_ICON_SIZE: int = 14
+MIN_BUTTON_FONT_SIZE: int = 10
+MIN_BUTTON_BORDER_RADIUS: int = 4
+MIN_HANDLE_HEIGHT: int = 12
+MIN_HANDLE_ICON_SIZE: int = 8
+MIN_HANDLE_FONT_SIZE: int = 8
+MIN_HANDLE_BORDER_RADIUS: int = 3
+MIN_TOOLBAR_MARGIN: int = 4
+MIN_TOOLBAR_SPACING: int = 2
+MIN_SEPARATOR_HEIGHT: int = 1
+MAX_SEPARATOR_HEIGHT: int = 4
 
 TOOLBAR_SIZE_ORDER: tuple[ToolbarSize, ...] = (
     ToolbarSize.SMALL,
@@ -15,11 +36,24 @@ TOOLBAR_SIZE_ORDER: tuple[ToolbarSize, ...] = (
     ToolbarSize.EXTRA_LARGE,
 )
 
+TOOLBAR_SIZE_ALL_OPTIONS: tuple[ToolbarSize, ...] = (
+    *TOOLBAR_SIZE_ORDER,
+    ToolbarSize.CUSTOM,
+)
+
+TOOLBAR_SIZE_TO_PERCENT: dict[ToolbarSize, int] = {
+    ToolbarSize.SMALL: 75,
+    ToolbarSize.MEDIUM: 100,
+    ToolbarSize.LARGE: 125,
+    ToolbarSize.EXTRA_LARGE: 150,
+}
+
 TOOLBAR_SIZE_LABELS: dict[ToolbarSize, str] = {
     ToolbarSize.SMALL: "Small (0.75×)",
     ToolbarSize.MEDIUM: "Medium (1.0×)",
     ToolbarSize.LARGE: "Large (1.25×)",
     ToolbarSize.EXTRA_LARGE: "Extra Large (1.5×)",
+    ToolbarSize.CUSTOM: "Custom",
 }
 
 TOOLBAR_SIZE_SHORT_LABELS: dict[ToolbarSize, str] = {
@@ -27,6 +61,7 @@ TOOLBAR_SIZE_SHORT_LABELS: dict[ToolbarSize, str] = {
     ToolbarSize.MEDIUM: "Medium",
     ToolbarSize.LARGE: "Large",
     ToolbarSize.EXTRA_LARGE: "Extra Large",
+    ToolbarSize.CUSTOM: "Custom",
 }
 
 
@@ -107,14 +142,199 @@ TOOLBAR_METRICS: dict[ToolbarSize, ToolbarMetrics] = {
     ),
 }
 
+_PERCENT_TO_PRESET_METRICS: dict[int, ToolbarMetrics] = {
+    TOOLBAR_SIZE_TO_PERCENT[size]: TOOLBAR_METRICS[size] for size in TOOLBAR_SIZE_ORDER
+}
 
-def get_toolbar_metrics(size: ToolbarSize) -> ToolbarMetrics:
-    """Return the frozen ``ToolbarMetrics`` preset matching ``size``."""
+
+def clamp_toolbar_scale_percent(value: int | float) -> int:
+    """Validate and clamp a custom toolbar scale percentage into ``[50, 250]``."""
+    numeric: float = float(value)
+    if not math.isfinite(numeric):
+        raise ValueError("Toolbar scale percentage must be finite.")
+    return max(
+        MIN_TOOLBAR_SCALE_PERCENT,
+        min(MAX_TOOLBAR_SCALE_PERCENT, round(numeric)),
+    )
+
+
+_CUSTOM_ANCHOR_POINTS: tuple[tuple[int, ToolbarMetrics], ...] = (
+    (
+        MIN_TOOLBAR_SCALE_PERCENT,
+        ToolbarMetrics(
+            scale=0.50,
+            button_size=MIN_BUTTON_SIZE,
+            button_font_size=MIN_BUTTON_FONT_SIZE,
+            button_icon_size=MIN_BUTTON_ICON_SIZE,
+            button_border_radius=MIN_BUTTON_BORDER_RADIUS,
+            handle_height=MIN_HANDLE_HEIGHT,
+            handle_font_size=MIN_HANDLE_FONT_SIZE,
+            handle_icon_size=MIN_HANDLE_ICON_SIZE,
+            handle_border_radius=MIN_HANDLE_BORDER_RADIUS,
+            margin=MIN_TOOLBAR_MARGIN,
+            spacing=3,
+            separator_height=MIN_SEPARATOR_HEIGHT,
+        ),
+    ),
+    (75, TOOLBAR_METRICS[ToolbarSize.SMALL]),
+    (100, TOOLBAR_METRICS[ToolbarSize.MEDIUM]),
+    (125, TOOLBAR_METRICS[ToolbarSize.LARGE]),
+    (150, TOOLBAR_METRICS[ToolbarSize.EXTRA_LARGE]),
+    (
+        MAX_TOOLBAR_SCALE_PERCENT,
+        ToolbarMetrics(
+            scale=2.50,
+            button_size=115,
+            button_font_size=45,
+            button_icon_size=70,
+            button_border_radius=20,
+            handle_height=45,
+            handle_font_size=30,
+            handle_icon_size=40,
+            handle_border_radius=15,
+            margin=20,
+            spacing=15,
+            separator_height=MAX_SEPARATOR_HEIGHT,
+        ),
+    ),
+)
+
+
+def _lerp_int(start: int, end: int, ratio: float) -> int:
+    """Linearly interpolate between two anchor integers and round cleanly."""
+    return round(start + ((end - start) * ratio))
+
+
+def compute_toolbar_metrics_for_percent(scale_percent: int | float) -> ToolbarMetrics:
+    """Compute crisp monotonic integer ``ToolbarMetrics`` for any scale in ``[50, 250]``.
+
+    Piecewise-linearly interpolates between the curated ADR 8 preset anchors
+    (``75``, ``100``, ``125``, ``150``) plus safe ``50%`` floor and ``250%`` ceiling
+    anchors so every slider tick scales smoothly without 1 px jumps at preset seams
+    and enforces WCAG 2.2 minimum target sizes and icon padding.
+    """
+    clamped: int = clamp_toolbar_scale_percent(scale_percent)
+    preset_match: ToolbarMetrics | None = _PERCENT_TO_PRESET_METRICS.get(clamped)
+    if preset_match is not None:
+        return preset_match
+
+    low_pct, low_m = _CUSTOM_ANCHOR_POINTS[0]
+    high_pct, high_m = _CUSTOM_ANCHOR_POINTS[-1]
+    for (p0, m0), (p1, m1) in zip(
+        _CUSTOM_ANCHOR_POINTS, _CUSTOM_ANCHOR_POINTS[1:], strict=False
+    ):
+        if p0 <= clamped <= p1:
+            low_pct, low_m = p0, m0
+            high_pct, high_m = p1, m1
+            break
+
+    ratio: float = (clamped - low_pct) / (high_pct - low_pct)
+    button_size: int = max(
+        MIN_BUTTON_SIZE, _lerp_int(low_m.button_size, high_m.button_size, ratio)
+    )
+    button_icon_size: int = min(
+        button_size - 6,
+        max(
+            MIN_BUTTON_ICON_SIZE,
+            _lerp_int(low_m.button_icon_size, high_m.button_icon_size, ratio),
+        ),
+    )
+    button_font_size: int = max(
+        MIN_BUTTON_FONT_SIZE,
+        _lerp_int(low_m.button_font_size, high_m.button_font_size, ratio),
+    )
+    button_border_radius: int = min(
+        button_size // 3,
+        max(
+            MIN_BUTTON_BORDER_RADIUS,
+            _lerp_int(low_m.button_border_radius, high_m.button_border_radius, ratio),
+        ),
+    )
+
+    handle_height: int = max(
+        MIN_HANDLE_HEIGHT, _lerp_int(low_m.handle_height, high_m.handle_height, ratio)
+    )
+    handle_icon_size: int = min(
+        handle_height - 2,
+        max(
+            MIN_HANDLE_ICON_SIZE,
+            _lerp_int(low_m.handle_icon_size, high_m.handle_icon_size, ratio),
+        ),
+    )
+    handle_font_size: int = max(
+        MIN_HANDLE_FONT_SIZE,
+        _lerp_int(low_m.handle_font_size, high_m.handle_font_size, ratio),
+    )
+    handle_border_radius: int = min(
+        handle_height // 2,
+        max(
+            MIN_HANDLE_BORDER_RADIUS,
+            _lerp_int(low_m.handle_border_radius, high_m.handle_border_radius, ratio),
+        ),
+    )
+
+    margin: int = max(MIN_TOOLBAR_MARGIN, _lerp_int(low_m.margin, high_m.margin, ratio))
+    spacing: int = max(
+        MIN_TOOLBAR_SPACING, _lerp_int(low_m.spacing, high_m.spacing, ratio)
+    )
+    separator_height: int = min(
+        MAX_SEPARATOR_HEIGHT,
+        max(
+            MIN_SEPARATOR_HEIGHT,
+            _lerp_int(low_m.separator_height, high_m.separator_height, ratio),
+        ),
+    )
+
+    return ToolbarMetrics(
+        scale=clamped / 100.0,
+        button_size=button_size,
+        button_font_size=button_font_size,
+        button_icon_size=button_icon_size,
+        button_border_radius=button_border_radius,
+        handle_height=handle_height,
+        handle_font_size=handle_font_size,
+        handle_icon_size=handle_icon_size,
+        handle_border_radius=handle_border_radius,
+        margin=margin,
+        spacing=spacing,
+        separator_height=separator_height,
+    )
+
+
+def get_toolbar_metrics(
+    size: ToolbarSize,
+    custom_scale_percent: int = DEFAULT_TOOLBAR_SCALE_PERCENT,
+) -> ToolbarMetrics:
+    """Return frozen ``ToolbarMetrics`` for a preset or custom percentage."""
+    if size is ToolbarSize.CUSTOM:
+        return compute_toolbar_metrics_for_percent(custom_scale_percent)
     return TOOLBAR_METRICS[size]
 
 
+def format_toolbar_size_label(
+    size: ToolbarSize,
+    custom_scale_percent: int = DEFAULT_TOOLBAR_SCALE_PERCENT,
+) -> str:
+    """Format a user-facing label for either a preset or a custom percentage."""
+    if size is ToolbarSize.CUSTOM:
+        return f"Custom ({clamp_toolbar_scale_percent(custom_scale_percent)}%)"
+    return TOOLBAR_SIZE_LABELS[size]
+
+
+def toolbar_size_to_percent(
+    size: ToolbarSize,
+    custom_scale_percent: int = DEFAULT_TOOLBAR_SCALE_PERCENT,
+) -> int:
+    """Return the integer scale percentage represented by ``size``."""
+    if size is ToolbarSize.CUSTOM:
+        return clamp_toolbar_scale_percent(custom_scale_percent)
+    return TOOLBAR_SIZE_TO_PERCENT[size]
+
+
 def is_toolbar_size_smaller(candidate: ToolbarSize, reference: ToolbarSize) -> bool:
-    """Return True when ``candidate`` is strictly smaller than ``reference``."""
+    """Return True when preset ``candidate`` is strictly smaller than ``reference``."""
+    if candidate is ToolbarSize.CUSTOM or reference is ToolbarSize.CUSTOM:
+        return False
     return TOOLBAR_SIZE_ORDER.index(candidate) < TOOLBAR_SIZE_ORDER.index(reference)
 
 
@@ -151,26 +371,70 @@ def resolve_effective_toolbar_size(
     separator_count: int,
     available_height: int,
     margin: int = 16,
+    *,
+    available_width: int | None = None,
 ) -> ToolbarSize:
-    """Step ``requested`` down until the toolbar fits ``available_height - margin``.
+    """Step preset ``requested`` down until the toolbar fits the available viewport.
 
     Never steps up above ``requested``, never mutates persisted preferences, and
-    never steps below ``ToolbarSize.SMALL``.
+    never steps below ``ToolbarSize.SMALL``. For ``ToolbarSize.CUSTOM``, use
+    ``resolve_effective_custom_scale_percent()`` instead.
     """
+    if requested is ToolbarSize.CUSTOM:
+        return ToolbarSize.CUSTOM
+
     max_height: int = available_height - margin
+    max_width: int | None = (
+        available_width - margin if available_width is not None else None
+    )
     requested_index: int = TOOLBAR_SIZE_ORDER.index(requested)
     for idx in range(requested_index, -1, -1):
         candidate: ToolbarSize = TOOLBAR_SIZE_ORDER[idx]
-        if (
-            compute_toolbar_height(
-                TOOLBAR_METRICS[candidate],
-                button_count,
-                separator_count,
-            )
-            <= max_height
-        ):
+        metrics: ToolbarMetrics = TOOLBAR_METRICS[candidate]
+        fits_height: bool = (
+            compute_toolbar_height(metrics, button_count, separator_count) <= max_height
+        )
+        fits_width: bool = (
+            max_width is None or compute_toolbar_width(metrics) <= max_width
+        )
+        if fits_height and fits_width:
             return candidate
     return ToolbarSize.SMALL
+
+
+def resolve_effective_custom_scale_percent(
+    requested_percent: int,
+    button_count: int,
+    separator_count: int,
+    available_height: int,
+    margin: int = 16,
+    *,
+    available_width: int | None = None,
+) -> int:
+    """Return the largest custom percentage ``<= requested_percent`` that fits on screen.
+
+    Smoothly steps down in ``1%`` increments until both height (and optional width)
+    fit inside ``available - margin``, flooring at ``MIN_TOOLBAR_SCALE_PERCENT`` (50%)
+    so buttons and the Settings gear stay reachable even on tiny displays.
+    """
+    clamped_requested: int = clamp_toolbar_scale_percent(requested_percent)
+    max_height: int = available_height - margin
+    max_width: int | None = (
+        available_width - margin if available_width is not None else None
+    )
+    for candidate_percent in range(
+        clamped_requested, MIN_TOOLBAR_SCALE_PERCENT - 1, -1
+    ):
+        metrics: ToolbarMetrics = compute_toolbar_metrics_for_percent(candidate_percent)
+        fits_height: bool = (
+            compute_toolbar_height(metrics, button_count, separator_count) <= max_height
+        )
+        fits_width: bool = (
+            max_width is None or compute_toolbar_width(metrics) <= max_width
+        )
+        if fits_height and fits_width:
+            return candidate_percent
+    return MIN_TOOLBAR_SCALE_PERCENT
 
 
 def compute_clamped_position(
@@ -260,17 +524,39 @@ def compute_initial_toolbar_position(
 
 
 __all__: list[str] = [
+    "DEFAULT_TOOLBAR_SCALE_PERCENT",
+    "MAX_SEPARATOR_HEIGHT",
+    "MAX_TOOLBAR_SCALE_PERCENT",
+    "MIN_BUTTON_BORDER_RADIUS",
+    "MIN_BUTTON_FONT_SIZE",
+    "MIN_BUTTON_ICON_SIZE",
+    "MIN_BUTTON_SIZE",
+    "MIN_HANDLE_BORDER_RADIUS",
+    "MIN_HANDLE_FONT_SIZE",
+    "MIN_HANDLE_HEIGHT",
+    "MIN_HANDLE_ICON_SIZE",
+    "MIN_SEPARATOR_HEIGHT",
+    "MIN_TOOLBAR_MARGIN",
+    "MIN_TOOLBAR_SCALE_PERCENT",
+    "MIN_TOOLBAR_SPACING",
     "TOOLBAR_METRICS",
+    "TOOLBAR_SIZE_ALL_OPTIONS",
     "TOOLBAR_SIZE_LABELS",
     "TOOLBAR_SIZE_ORDER",
     "TOOLBAR_SIZE_SHORT_LABELS",
+    "TOOLBAR_SIZE_TO_PERCENT",
     "ToolbarMetrics",
     "ToolbarSize",
+    "clamp_toolbar_scale_percent",
     "compute_clamped_position",
     "compute_initial_toolbar_position",
     "compute_toolbar_height",
+    "compute_toolbar_metrics_for_percent",
     "compute_toolbar_width",
+    "format_toolbar_size_label",
     "get_toolbar_metrics",
     "is_toolbar_size_smaller",
+    "resolve_effective_custom_scale_percent",
     "resolve_effective_toolbar_size",
+    "toolbar_size_to_percent",
 ]

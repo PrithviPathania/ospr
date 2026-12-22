@@ -95,6 +95,9 @@ class OsprApplication:
         self._floating_toolbar_window: FloatingToolbarWindow = FloatingToolbarWindow(
             theme=initial_settings.theme,
             toolbar_size=initial_settings.toolbar_size,
+            custom_toolbar_scale_percent=(
+                initial_settings.custom_toolbar_scale_percent
+            ),
         )
         self._screen_drawing_overlay_window.apply_theme(
             get_theme_palette(initial_settings.theme)
@@ -292,11 +295,23 @@ class OsprApplication:
                 effective_toolbar_size=(
                     self._floating_toolbar_window.effective_toolbar_size
                 ),
+                requested_scale_percent=(
+                    self._floating_toolbar_window.requested_scale_percent
+                ),
+                effective_scale_percent=(
+                    self._floating_toolbar_window.effective_scale_percent
+                ),
             )
         else:
             self._settings_dialog.set_effective_toolbar_size(
                 self._floating_toolbar_window.requested_toolbar_size,
                 self._floating_toolbar_window.effective_toolbar_size,
+                requested_scale_percent=(
+                    self._floating_toolbar_window.requested_scale_percent
+                ),
+                effective_scale_percent=(
+                    self._floating_toolbar_window.effective_scale_percent
+                ),
             )
 
         self._settings_dialog.show()
@@ -313,12 +328,20 @@ class OsprApplication:
         size_changed: bool = (
             settings.toolbar_size
             is not self._floating_toolbar_window.requested_toolbar_size
+            or (
+                settings.toolbar_size is ToolbarSize.CUSTOM
+                and settings.custom_toolbar_scale_percent
+                != self._floating_toolbar_window.requested_scale_percent
+            )
         )
         if theme_changed:
             self._floating_toolbar_window.apply_theme(palette)
             self._screen_drawing_overlay_window.apply_theme(palette)
         if size_changed:
-            self._floating_toolbar_window.apply_size(settings.toolbar_size)
+            self._floating_toolbar_window.apply_size(
+                settings.toolbar_size,
+                custom_scale_percent=settings.custom_toolbar_scale_percent,
+            )
         if self._settings_dialog is not None and Shiboken.isValid(
             self._settings_dialog
         ):
@@ -327,6 +350,12 @@ class OsprApplication:
             self._settings_dialog.set_effective_toolbar_size(
                 self._floating_toolbar_window.requested_toolbar_size,
                 self._floating_toolbar_window.effective_toolbar_size,
+                requested_scale_percent=(
+                    self._floating_toolbar_window.requested_scale_percent
+                ),
+                effective_scale_percent=(
+                    self._floating_toolbar_window.effective_scale_percent
+                ),
             )
 
     def _on_effective_toolbar_size_changed(
@@ -341,7 +370,16 @@ class OsprApplication:
             and self._settings_dialog is not None
             and Shiboken.isValid(self._settings_dialog)
         ):
-            self._settings_dialog.set_effective_toolbar_size(requested, effective)
+            self._settings_dialog.set_effective_toolbar_size(
+                requested,
+                effective,
+                requested_scale_percent=(
+                    self._floating_toolbar_window.requested_scale_percent
+                ),
+                effective_scale_percent=(
+                    self._floating_toolbar_window.effective_scale_percent
+                ),
+            )
 
     def _close_settings_dialog(self) -> None:
         """Close the lazily instantiated SettingsDialog cleanly if it exists."""

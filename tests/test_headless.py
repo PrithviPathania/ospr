@@ -59,16 +59,20 @@ from ospr.overlay.screen_drawing_overlay_window import (
 from ospr.settings import (
     COPYRIGHT_NOTICE,
     DARK_PALETTE,
+    DEFAULT_TOOLBAR_SCALE_PERCENT,
     DEPLOYMENT_AND_PLATFORM_TEXT,
     GPL_LEGAL_NOTICE,
     HOME_PAGE_URL,
     LIGHT_PALETTE,
     MAX_SETTINGS_FILE_BYTES,
+    MAX_TOOLBAR_SCALE_PERCENT,
+    MIN_TOOLBAR_SCALE_PERCENT,
     PRIVACY_CONTACT,
     SETTINGS_BACKUP_SUFFIX,
     SETTINGS_SCHEMA_VERSION,
     SOURCE_REPOSITORY_URL,
     TOOLBAR_METRICS,
+    TOOLBAR_SIZE_ALL_OPTIONS,
     TOOLBAR_SIZE_ORDER,
     AppSettings,
     SettingsManager,
@@ -81,11 +85,14 @@ from ospr.settings import (
     build_privacy_and_pipa_text,
     build_separator_stylesheet,
     build_toolbar_button_stylesheet,
+    clamp_toolbar_scale_percent,
     compute_clamped_position,
     compute_initial_toolbar_position,
     compute_toolbar_height,
+    compute_toolbar_metrics_for_percent,
     compute_toolbar_width,
     format_runtime_summary,
+    format_toolbar_size_label,
     format_version_label,
     get_theme_palette,
     get_toolbar_metrics,
@@ -94,8 +101,11 @@ from ospr.settings import (
     load_license_text,
     load_third_party_notices_text,
     parse_css_color_rgba,
+    resolve_effective_custom_scale_percent,
     resolve_effective_toolbar_size,
+    toolbar_size_to_percent,
 )
+from ospr.settings.toolbar_size import MIN_BUTTON_SIZE, MIN_HANDLE_HEIGHT
 from ospr.toolbar.tool_context_popup import compute_left_anchored_popup_position
 from ospr.tools.eraser_tool import DEFAULT_ERASER_RADIUS, EraserTool
 from ospr.tools.fullscreen_crosshair_tool import (
@@ -1965,6 +1975,7 @@ class TestSettingsModelsAndPersistence:
             "schema_version": 1,
             "theme": "light",
             "toolbar_size": "large",
+            "custom_toolbar_scale_percent": 100,
         }
         assert store.load() == custom
 
@@ -2589,3 +2600,137 @@ class TestToolbarSizeMetricsAndClampingHeadless:
             QRect(100, 100, 62, 622), QSize(92, 919), QRect(50, 60, 40, 200), margin=8
         )
         assert tiny_pos == QPoint(50, 60)
+
+    def test_custom_scale_validation_edge_cases_and_monotonic_metrics(
+        self, tmp_path: Path
+    ) -> None:
+        assert MIN_TOOLBAR_SCALE_PERCENT == 50
+        assert DEFAULT_TOOLBAR_SCALE_PERCENT == 100
+        assert MAX_TOOLBAR_SCALE_PERCENT == 250
+        assert TOOLBAR_SIZE_ALL_OPTIONS == (*TOOLBAR_SIZE_ORDER, ToolbarSize.CUSTOM)
+
+        # AppSettings validates type and bounds strictly
+        with pytest.raises(TypeError, match="custom_toolbar_scale_percent"):
+            AppSettings(custom_toolbar_scale_percent=True)
+        with pytest.raises(TypeError, match="custom_toolbar_scale_percent"):
+            AppSettings(custom_toolbar_scale_percent="120")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="custom_toolbar_scale_percent"):
+            AppSettings(custom_toolbar_scale_percent=49)
+        with pytest.raises(ValueError, match="custom_toolbar_scale_percent"):
+            AppSettings(custom_toolbar_scale_percent=251)
+
+        # Legacy JSON missing custom_toolbar_scale_percent defaults cleanly to 100;
+        # corrupt / out-of-range JSON values clamp or fall back safely.
+        store = SettingsStore(config_path=tmp_path / "settings.json")
+        assert store.config_path is not None
+        store.config_path.write_text(
+            json.dumps({"schema_version": 1, "theme": "dark", "toolbar_size": "large"}),
+            encoding="utf-8",
+        )
+        assert store.load().custom_toolbar_scale_percent == 100
+
+        store.config_path.write_text(
+            json.dumps({"toolbar_size": "custom", "custom_toolbar_scale_percent": 999}),
+            encoding="utf-8",
+        )
+        assert store.load().custom_toolbar_scale_percent == 250
+
+        store.config_path.write_text(
+            json.dumps({"toolbar_size": "custom", "custom_toolbar_scale_percent": -20}),
+            encoding="utf-8",
+        )
+        assert store.load().custom_toolbar_scale_percent == 50
+
+        store.config_path.write_text(
+            json.dumps(
+                {"toolbar_size": "custom", "custom_toolbar_scale_percent": True}
+            ),
+            encoding="utf-8",
+        )
+        assert store.load().custom_toolbar_scale_percent == 100
+
+        custom = AppSettings(
+            toolbar_size=ToolbarSize.CUSTOM,
+            custom_toolbar_scale_percent=185,
+        )
+        assert store.save(custom) is True
+        assert store.load() == custom
+
+        assert clamp_toolbar_scale_percent(10) == 50
+        assert clamp_toolbar_scale_percent(999) == 250
+        with pytest.raises(ValueError):
+            clamp_toolbar_scale_percent(float("nan"))
+        with pytest.raises(ValueError):
+            clamp_toolbar_scale_percent(float("inf"))
+
+        # Exact preset parity at 75/100/125/150
+        for preset, pct in (
+            (ToolbarSize.SMALL, 75),
+            (ToolbarSize.MEDIUM, 100),
+            (ToolbarSize.LARGE, 125),
+            (ToolbarSize.EXTRA_LARGE, 150),
+        ):
+            assert compute_toolbar_metrics_for_percent(pct) == TOOLBAR_METRICS[preset]
+            assert toolbar_size_to_percent(preset) == pct
+        assert format_toolbar_size_label(ToolbarSize.CUSTOM, 185) == "Custom (185%)"
+
+        # Invariants hold across EVERY integer percent from 50% to 250%
+        previous_button_size = 0
+        for pct in range(MIN_TOOLBAR_SCALE_PERCENT, MAX_TOOLBAR_SCALE_PERCENT + 1):
+            m = compute_toolbar_metrics_for_percent(pct)
+            assert m.button_size >= MIN_BUTTON_SIZE
+            assert m.button_size >= previous_button_size
+            assert 14 <= m.button_icon_size <= m.button_size - 6
+            assert m.handle_height >= MIN_HANDLE_HEIGHT
+            assert 8 <= m.handle_icon_size <= m.handle_height - 2
+            assert m.button_border_radius <= m.button_size // 3
+            assert m.handle_border_radius <= m.handle_height // 2
+            assert 1 <= m.separator_height <= 4
+            previous_button_size = m.button_size
+
+    def test_resolve_effective_custom_scale_smooth_height_and_width_clamping(
+        self,
+    ) -> None:
+        # 1080p logical height smoothly caps 250% down to the largest fitting percent
+        eff_1080 = resolve_effective_custom_scale_percent(
+            250, button_count=11, separator_count=2, available_height=1080, margin=16
+        )
+        assert 150 < eff_1080 < 250
+        assert (
+            compute_toolbar_height(compute_toolbar_metrics_for_percent(eff_1080), 11, 2)
+            <= 1080 - 16
+        )
+        assert (
+            compute_toolbar_height(
+                compute_toolbar_metrics_for_percent(eff_1080 + 1), 11, 2
+            )
+            > 1080 - 16
+        )
+
+        # Narrow display width also clamps custom scale cleanly
+        eff_narrow = resolve_effective_custom_scale_percent(
+            250,
+            button_count=11,
+            separator_count=2,
+            available_height=2160,
+            available_width=90,
+            margin=16,
+        )
+        assert (
+            compute_toolbar_width(compute_toolbar_metrics_for_percent(eff_narrow))
+            <= 90 - 16
+        )
+
+        # Never steps up above requested, and floors at 50% on tiny screens
+        assert (
+            resolve_effective_custom_scale_percent(
+                62, button_count=11, separator_count=2, available_height=2160
+            )
+            == 62
+        )
+        assert (
+            resolve_effective_custom_scale_percent(
+                250, button_count=11, separator_count=2, available_height=200
+            )
+            == 50
+        )

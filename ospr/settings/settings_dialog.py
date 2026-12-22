@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSlider,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -25,17 +26,26 @@ from ospr.settings.about_info import (
 from ospr.settings.about_tab import AboutTab
 from ospr.settings.keybinds_tab import KeybindsTab
 from ospr.settings.manager import SettingsManager
-from ospr.settings.models import AppSettings, ThemeMode, ToolbarSize
+from ospr.settings.models import (
+    MAX_TOOLBAR_SCALE_PERCENT,
+    MIN_TOOLBAR_SCALE_PERCENT,
+    AppSettings,
+    ThemeMode,
+    ToolbarSize,
+)
 from ospr.settings.theme import (
     ThemePalette,
     build_dialog_stylesheet,
     get_theme_palette,
 )
 from ospr.settings.toolbar_size import (
+    TOOLBAR_SIZE_ALL_OPTIONS,
     TOOLBAR_SIZE_LABELS,
-    TOOLBAR_SIZE_ORDER,
     TOOLBAR_SIZE_SHORT_LABELS,
+    clamp_toolbar_scale_percent,
+    format_toolbar_size_label,
     is_toolbar_size_smaller,
+    toolbar_size_to_percent,
 )
 
 _THEME_LABELS: dict[ThemeMode, str] = {
@@ -58,6 +68,8 @@ class SettingsDialog(QDialog):
         parent: QWidget | None = None,
         *,
         effective_toolbar_size: ToolbarSize | None = None,
+        requested_scale_percent: int | None = None,
+        effective_scale_percent: int | None = None,
     ) -> None:
         """Initialize the modeless Settings dialog.
 
@@ -67,6 +79,8 @@ class SettingsDialog(QDialog):
             parent: Optional parent widget.
             effective_toolbar_size: Optional active clamped ``ToolbarSize`` for
                 displaying the automatic step-down hint when smaller than requested.
+            requested_scale_percent: Optional requested custom scale percentage.
+            effective_scale_percent: Optional active clamped scale percentage.
         """
         super().__init__(parent)
         self._settings_manager: SettingsManager = settings_manager
@@ -74,6 +88,8 @@ class SettingsDialog(QDialog):
             self._settings_manager.settings.theme
         )
         self._effective_toolbar_size: ToolbarSize | None = effective_toolbar_size
+        self._requested_scale_percent: int | None = requested_scale_percent
+        self._effective_scale_percent: int | None = effective_scale_percent
 
         self.setObjectName("osprSettingsDialog")
         self.setWindowTitle("OSPR Settings")
@@ -83,8 +99,8 @@ class SettingsDialog(QDialog):
         # emit lastWindowClosed and terminate the entire OSPR process.
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setModal(False)
-        self.setMinimumSize(640, 520)
-        self.resize(680, 560)
+        self.setMinimumSize(740, 560)
+        self.resize(760, 600)
 
         root_layout: QVBoxLayout = QVBoxLayout(self)
         root_layout.setContentsMargins(14, 14, 14, 12)
@@ -174,8 +190,18 @@ class SettingsDialog(QDialog):
 
     @property
     def toolbar_size_buttons(self) -> dict[ToolbarSize, QPushButton]:
-        """Return the 4-step Toolbar Size segmented selector buttons."""
+        """Return the Toolbar Size segmented selector buttons (4 presets + Custom)."""
         return dict(self._toolbar_size_buttons)
+
+    @property
+    def toolbar_size_slider(self) -> QSlider:
+        """Return the smooth 50%–250% custom toolbar scale slider."""
+        return self._toolbar_size_slider
+
+    @property
+    def toolbar_scale_percent_label(self) -> QLabel:
+        """Return the live percentage readout label next to the scale slider."""
+        return self._toolbar_scale_percent_label
 
     @property
     def size_clamp_note_label(self) -> QLabel:
@@ -212,10 +238,22 @@ class SettingsDialog(QDialog):
         self,
         requested: ToolbarSize,
         effective: ToolbarSize,
+        *,
+        requested_scale_percent: int | None = None,
+        effective_scale_percent: int | None = None,
     ) -> None:
         """Update the effective-size clamping hint inside the Appearance card (ADR 8)."""
         self._effective_toolbar_size = effective
-        self._sync_size_clamp_note(requested, effective)
+        if requested_scale_percent is not None:
+            self._requested_scale_percent = requested_scale_percent
+        if effective_scale_percent is not None:
+            self._effective_scale_percent = effective_scale_percent
+        self._sync_size_clamp_note(
+            requested,
+            effective,
+            requested_scale_percent=self._requested_scale_percent,
+            effective_scale_percent=self._effective_scale_percent,
+        )
 
     def _build_general_tab(self) -> QWidget:
         """Build the General / Appearance tab with live theme and toolbar-size controls."""
@@ -278,9 +316,11 @@ class SettingsDialog(QDialog):
         self._theme_value_label: QLabel = QLabel("", appearance_card)
         self._theme_value_label.setObjectName("valuePill")
         self._theme_value_label.setAccessibleName("Active Theme")
+        self._theme_value_label.setMinimumWidth(64)
+        self._theme_value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         theme_row.addWidget(self._theme_value_label)
 
-        # Toolbar Size row (4-step segmented selector)
+        # Toolbar Size row (4 presets + Custom segmented selector)
         size_label: QLabel = QLabel("Toolbar Size:", appearance_card)
         size_label.setObjectName("fieldLabel")
 
@@ -291,9 +331,13 @@ class SettingsDialog(QDialog):
         self._toolbar_size_button_group: QButtonGroup = QButtonGroup(appearance_card)
         self._toolbar_size_button_group.setExclusive(True)
         self._toolbar_size_buttons: dict[ToolbarSize, QPushButton] = {}
-        for size in TOOLBAR_SIZE_ORDER:
+        for size in TOOLBAR_SIZE_ALL_OPTIONS:
             short_label: str = TOOLBAR_SIZE_SHORT_LABELS[size]
-            full_label: str = TOOLBAR_SIZE_LABELS[size]
+            full_label: str = (
+                f"Custom ({MIN_TOOLBAR_SCALE_PERCENT}%–{MAX_TOOLBAR_SCALE_PERCENT}%)"
+                if size is ToolbarSize.CUSTOM
+                else TOOLBAR_SIZE_LABELS[size]
+            )
             size_button: QPushButton = QPushButton(short_label, appearance_card)
             size_button.setObjectName("segmentedButton")
             size_button.setCheckable(True)
@@ -310,12 +354,62 @@ class SettingsDialog(QDialog):
         self._toolbar_size_value_label: QLabel = QLabel("", appearance_card)
         self._toolbar_size_value_label.setObjectName("valuePill")
         self._toolbar_size_value_label.setAccessibleName("Active Toolbar Size")
+        self._toolbar_size_value_label.setMinimumWidth(124)
+        self._toolbar_size_value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         size_row.addWidget(self._toolbar_size_value_label)
+
+        # Smooth Custom Scale slider row (50%–250%)
+        slider_label: QLabel = QLabel("Custom Scale:", appearance_card)
+        slider_label.setObjectName("fieldLabel")
+
+        slider_row: QHBoxLayout = QHBoxLayout()
+        slider_row.setContentsMargins(0, 0, 0, 0)
+        slider_row.setSpacing(8)
+
+        min_label: QLabel = QLabel(f"{MIN_TOOLBAR_SCALE_PERCENT}%", appearance_card)
+        min_label.setObjectName("mutedLabel")
+
+        self._toolbar_size_slider: QSlider = QSlider(
+            Qt.Orientation.Horizontal,
+            appearance_card,
+        )
+        self._toolbar_size_slider.setRange(
+            MIN_TOOLBAR_SCALE_PERCENT,
+            MAX_TOOLBAR_SCALE_PERCENT,
+        )
+        self._toolbar_size_slider.setSingleStep(1)
+        self._toolbar_size_slider.setPageStep(5)
+        self._toolbar_size_slider.setTickInterval(25)
+        self._toolbar_size_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self._toolbar_size_slider.setTracking(True)
+        self._toolbar_size_slider.setAccessibleName("Custom Toolbar Size Percentage")
+        self._toolbar_size_slider.setToolTip(
+            "Drag to scale the floating toolbar smoothly from "
+            f"{MIN_TOOLBAR_SCALE_PERCENT}% to {MAX_TOOLBAR_SCALE_PERCENT}%"
+        )
+        self._toolbar_size_slider.valueChanged.connect(
+            self._on_toolbar_scale_slider_changed
+        )
+
+        max_label: QLabel = QLabel(f"{MAX_TOOLBAR_SCALE_PERCENT}%", appearance_card)
+        max_label.setObjectName("mutedLabel")
+
+        self._toolbar_scale_percent_label: QLabel = QLabel("", appearance_card)
+        self._toolbar_scale_percent_label.setObjectName("valuePill")
+        self._toolbar_scale_percent_label.setMinimumWidth(52)
+        self._toolbar_scale_percent_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        slider_row.addWidget(min_label)
+        slider_row.addWidget(self._toolbar_size_slider, 1)
+        slider_row.addWidget(max_label)
+        slider_row.addWidget(self._toolbar_scale_percent_label)
 
         grid.addWidget(theme_label, 0, 0)
         grid.addLayout(theme_row, 0, 1)
         grid.addWidget(size_label, 1, 0)
         grid.addLayout(size_row, 1, 1)
+        grid.addWidget(slider_label, 2, 0)
+        grid.addLayout(slider_row, 2, 1)
         appearance_layout.addLayout(grid)
 
         self._size_clamp_note_label: QLabel = QLabel("", appearance_card)
@@ -325,9 +419,10 @@ class SettingsDialog(QDialog):
         appearance_layout.addWidget(self._size_clamp_note_label)
 
         size_hint_note: QLabel = QLabel(
-            "Theme changes affect UI chrome and HUD pills only—annotation ink colors "
-            "stay unchanged. Toolbar scaling applies only to the floating toolbar and "
-            "automatically clamps to fit shorter displays.",
+            "Theme changes affect UI chrome and HUD pills only—original blue toolbar "
+            "icons and annotation ink stay unchanged. Toolbar scaling spans "
+            f"{MIN_TOOLBAR_SCALE_PERCENT}%–{MAX_TOOLBAR_SCALE_PERCENT}% and "
+            "automatically clamps to fit your display so every button stays reachable.",
             appearance_card,
         )
         size_hint_note.setObjectName("mutedLabel")
@@ -403,25 +498,58 @@ class SettingsDialog(QDialog):
         self,
         requested: ToolbarSize,
         effective: ToolbarSize | None,
+        *,
+        requested_scale_percent: int | None = None,
+        effective_scale_percent: int | None = None,
     ) -> None:
-        """Show a subtle note whenever ``effective`` steps down below ``requested``."""
+        """Show a subtle note whenever effective size/scale clamps below requested."""
+        if (
+            requested is ToolbarSize.CUSTOM
+            and requested_scale_percent is not None
+            and effective_scale_percent is not None
+            and effective_scale_percent < requested_scale_percent
+        ):
+            self._size_clamp_note_label.setText(
+                f"Currently displaying at {effective_scale_percent}% to fit "
+                f"this screen's dimensions. Your requested Custom "
+                f"({requested_scale_percent}%) preference is saved and will restore "
+                "automatically on a larger display."
+            )
+            self._size_clamp_note_label.setVisible(True)
+            return
+
         if effective is not None and is_toolbar_size_smaller(effective, requested):
             self._size_clamp_note_label.setText(
                 f"Currently displaying at {TOOLBAR_SIZE_LABELS[effective]} to fit "
-                f"this screen's height. Your requested {TOOLBAR_SIZE_LABELS[requested]} "
-                "preference is saved and will restore automatically on a taller display."
+                f"this screen's dimensions. Your requested "
+                f"{TOOLBAR_SIZE_LABELS[requested]} preference is saved and will "
+                "restore automatically on a larger display."
             )
             self._size_clamp_note_label.setVisible(True)
-        else:
-            self._size_clamp_note_label.setText("")
-            self._size_clamp_note_label.setVisible(False)
+            return
+
+        self._size_clamp_note_label.setText("")
+        self._size_clamp_note_label.setVisible(False)
 
     def _sync_from_settings(self, settings: AppSettings) -> None:
         """Refresh displayed preference controls to match ``settings``."""
         self._theme_value_label.setText(_THEME_LABELS[settings.theme])
         self._toolbar_size_value_label.setText(
-            TOOLBAR_SIZE_LABELS[settings.toolbar_size]
+            format_toolbar_size_label(
+                settings.toolbar_size,
+                settings.custom_toolbar_scale_percent,
+            )
         )
+
+        slider_percent: int = toolbar_size_to_percent(
+            settings.toolbar_size,
+            settings.custom_toolbar_scale_percent,
+        )
+        self._toolbar_scale_percent_label.setText(f"{slider_percent}%")
+        if self._toolbar_size_slider.value() != slider_percent:
+            self._toolbar_size_slider.blockSignals(True)
+            self._toolbar_size_slider.setValue(slider_percent)
+            self._toolbar_size_slider.blockSignals(False)
 
         self._theme_button_group.blockSignals(True)
         for mode, button in self._theme_buttons.items():
@@ -433,7 +561,12 @@ class SettingsDialog(QDialog):
             button.setChecked(size is settings.toolbar_size)
         self._toolbar_size_button_group.blockSignals(False)
 
-        self._sync_size_clamp_note(settings.toolbar_size, self._effective_toolbar_size)
+        self._sync_size_clamp_note(
+            settings.toolbar_size,
+            self._effective_toolbar_size,
+            requested_scale_percent=self._requested_scale_percent,
+            effective_scale_percent=self._effective_scale_percent,
+        )
 
     def _on_theme_selected(self, mode: ThemeMode) -> None:
         """Persist and broadcast the selected ``ThemeMode`` immediately."""
@@ -441,9 +574,27 @@ class SettingsDialog(QDialog):
         self._settings_manager.update(theme=mode)
 
     def _on_toolbar_size_selected(self, size: ToolbarSize) -> None:
-        """Persist and broadcast the selected ``ToolbarSize`` immediately."""
+        """Persist and broadcast the selected preset or Custom ``ToolbarSize``."""
         self._reset_feedback_label.setVisible(False)
+        if size is ToolbarSize.CUSTOM:
+            self._settings_manager.update(
+                toolbar_size=ToolbarSize.CUSTOM,
+                custom_toolbar_scale_percent=clamp_toolbar_scale_percent(
+                    self._toolbar_size_slider.value()
+                ),
+            )
+            return
         self._settings_manager.update(toolbar_size=size)
+
+    def _on_toolbar_scale_slider_changed(self, value: int) -> None:
+        """Switch to Custom toolbar scale and resize live as the slider moves."""
+        clamped: int = clamp_toolbar_scale_percent(value)
+        self._reset_feedback_label.setVisible(False)
+        self._toolbar_scale_percent_label.setText(f"{clamped}%")
+        self._settings_manager.update(
+            toolbar_size=ToolbarSize.CUSTOM,
+            custom_toolbar_scale_percent=clamped,
+        )
 
     def _on_settings_changed(self, settings: object) -> None:
         """Keep dialog theme and controls synchronized whenever ``SettingsManager`` updates."""

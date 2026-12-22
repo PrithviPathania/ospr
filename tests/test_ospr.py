@@ -3224,6 +3224,98 @@ class TestThemeAndToolbarSizeIntegration(OsprTestCase):
         self.assertEqual(tool.hud_text_color, QColor(255, 255, 255, 255))
         self.assertEqual(tool.hud_bg_color, QColor(248, 250, 252, 240))
 
+    def test_custom_scale_slider_live_resize_theme_preservation_and_clamping(
+        self,
+    ) -> None:
+        app, _ = self._create_app()
+        toolbar = app.floating_toolbar_window
+        dialog = app.open_settings_dialog()
+        toolbar.show()
+        self.qt_app.processEvents()
+
+        # Slider starts synced to default Medium (100%)
+        self.assertEqual(dialog.toolbar_size_slider.value(), 100)
+        self.assertEqual(dialog.toolbar_scale_percent_label.text(), "100%")
+        self.assertIn(ToolbarSize.CUSTOM, dialog.toolbar_size_buttons)
+
+        # Clicking a preset updates the slider readout cleanly
+        dialog.toolbar_size_buttons[ToolbarSize.LARGE].click()
+        self.qt_app.processEvents()
+        self.assertEqual(dialog.toolbar_size_slider.value(), 125)
+        self.assertEqual(dialog.toolbar_scale_percent_label.text(), "125%")
+
+        # Simulating a 1080p screen: dragging slider to 50% hits floor cleanly,
+        # 200% clamps smoothly below 200% without mutating requested setting,
+        # and 4K restores full 200% automatically.
+        hd_bounds = QRect(0, 0, 1920, 1080)
+        uhd_bounds = QRect(0, 0, 3840, 2160)
+        with patch.object(
+            toolbar, "_available_bounds_for_screen", return_value=hd_bounds
+        ):
+            dialog.toolbar_size_slider.setValue(50)
+            self.qt_app.processEvents()
+            self.assertEqual(
+                app.settings_manager.settings.toolbar_size, ToolbarSize.CUSTOM
+            )
+            self.assertEqual(
+                app.settings_manager.settings.custom_toolbar_scale_percent, 50
+            )
+            self.assertEqual(toolbar.effective_scale_percent, 50)
+            self.assertEqual(toolbar.draw_button.size(), QSize(24, 24))
+            self.assertEqual(dialog.toolbar_size_value_label.text(), "Custom (50%)")
+            self.assertFalse(dialog.size_clamp_note_label.isVisible())
+
+            dialog.toolbar_size_slider.setValue(240)
+            self.qt_app.processEvents()
+            self.assertEqual(
+                app.settings_manager.settings.custom_toolbar_scale_percent, 240
+            )
+            self.assertEqual(toolbar.requested_scale_percent, 240)
+            self.assertGreater(toolbar.effective_scale_percent, 150)
+            self.assertLess(toolbar.effective_scale_percent, 240)
+            self.assertTrue(dialog.size_clamp_note_label.isVisible())
+            self.assertIn("240%", dialog.size_clamp_note_label.text())
+            self.assertIn(
+                f"{toolbar.effective_scale_percent}%",
+                dialog.size_clamp_note_label.text(),
+            )
+
+            # Toggling Light theme while on Custom scale preserves custom scale & blue icon
+            clamped_pct = toolbar.effective_scale_percent
+            dialog.theme_buttons[ThemeMode.LIGHT].click()
+            self.qt_app.processEvents()
+            self.assertEqual(toolbar.effective_scale_percent, clamped_pct)
+            self.assertEqual(toolbar.current_palette, LIGHT_PALETTE)
+            self.assertEqual(
+                self._first_opaque_pixel_rgb(
+                    toolbar.settings_button.icon()
+                    .pixmap(
+                        toolbar.settings_button.iconSize(),
+                        QIcon.Mode.Normal,
+                        QIcon.State.Off,
+                    )
+                    .toImage()
+                ),
+                (30, 58, 95),
+            )
+
+        # On a 4K display, full 240% restores automatically with clamp note hidden
+        with patch.object(
+            toolbar, "_available_bounds_for_screen", return_value=uhd_bounds
+        ):
+            toolbar._reclamp_to_screen()
+            self.qt_app.processEvents()
+            self.assertEqual(toolbar.effective_scale_percent, 240)
+            self.assertGreater(toolbar.draw_button.width(), 100)
+            self.assertFalse(dialog.size_clamp_note_label.isVisible())
+
+        # Reset to Defaults restores DARK, MEDIUM, and 100%
+        dialog.reset_defaults_button.click()
+        self.qt_app.processEvents()
+        self.assertEqual(app.settings_manager.settings, AppSettings())
+        self.assertEqual(dialog.toolbar_size_slider.value(), 100)
+        self.assertEqual(toolbar.effective_scale_percent, 100)
+
 
 if __name__ == "__main__":
     unittest.main()

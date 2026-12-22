@@ -712,7 +712,7 @@ QPushButton#segmentedButton {{
     color: {palette.dialog_text_secondary};
     border: 1px solid {palette.dialog_secondary_border};
     border-radius: 6px;
-    padding: 5px 12px;
+    padding: 5px 10px;
     font-size: 11px;
     font-weight: 600;
 }}

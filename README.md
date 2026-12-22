@@ -18,7 +18,7 @@ OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and 
 - **Whole-Stroke Eraser (`Eraser`)**: Click or drag to sweep away any visible stroke—including committed crosshairs on the active display—with segment interpolation.
 - **Partial-Stroke Section Eraser (`Section Eraser`)**: Drag a swept capsule across any visible stroke to split and erase only the portion inside the radius (materializing crosshairs into bounded segments as needed), committing each drag as a single undoable action. Resize the radius (`2 px`–`200 px`, default `12 px`) via the right-click slider flyout, mouse wheel scroll (without `Ctrl`), or `Alt + Right-Click` drag (outward enlarges, inward shrinks).
 - **Command-Pattern Undo / Redo**: Reversible history for drawing, batch erasing, and Clear All.
-- **Dark / Light Mode & Configurable Toolbar Size (`Settings → General`)**: Switch live between WCAG-AA **Dark** (default) and **Light** UI chrome across the floating toolbar backgrounds/borders, right-click flyout popups, Ruler/Crosshair HUD pills, and Settings/About dialogs (preserving the original `#1E3A5F` blue toolbar SVG icons, annotation ink colors, and overlay hit-testing). Scale the floating toolbar across four crisp integer-aligned presets—**Small (`0.75×`)**, **Medium (`1.0×`, default)**, **Large (`1.25×`)**, and **Extra Large (`1.5×`)**—with automatic viewport clamping and display-height step-down so the toolbar never clips off-screen.
+- **Dark / Light Mode & Configurable Toolbar Size (`Settings → General`)**: Switch live between WCAG-AA **Dark** (default) and **Light** UI chrome across the floating toolbar backgrounds/borders, right-click flyout popups, Ruler/Crosshair HUD pills, and Settings/About dialogs (preserving the original `#1E3A5F` blue toolbar SVG icons, annotation ink colors, and overlay hit-testing). Scale the floating toolbar across four crisp integer-aligned presets—**Small (`0.75×`)**, **Medium (`1.0×`, default)**, **Large (`1.25×`)**, and **Extra Large (`1.5×`)**—or dial any **Custom (`50%`–`250%`)** scale live with the horizontal slider, backed by automatic height/width clamping so every button stays reachable on screen.
 - **Modeless Settings, Keybinds Reference & Offline About (`Settings`)**: Click the bottom **Settings** gear button to open a single-instance modeless `SettingsDialog` (automatically transitioning the overlay to click-through Standby and hiding when an interactive tool activates). Includes atomic per-user JSON persistence (`settings.json`, zero Windows Registry / `QSettings`), live **Theme** and **Toolbar Size** controls, a complete read-only **Keybinds** reference, and a strictly offline **About** tab with OSPR's Home Page (`https://ospr-web.vercel.app/`), bundled GPLv3 `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, platform deployment notes, and a plain-language **Privacy & PIPA** disclosure.
 
 ## Installation
@@ -240,19 +240,22 @@ Switch between **Dark** (default) and **Light** UI chrome live from **Settings �
 
 ### 15. Configurable Toolbar Size & Responsive Clamping (ADR 8)
 
-Adjust the floating toolbar live from **Settings → General → Toolbar Size** across four integer-aligned logical-pixel presets—without touching `QT_SCALE_FACTOR`, overlay geometry, `RulerTool` physical-pixel math, eraser radii, or `SettingsDialog` DPI scaling:
+Adjust the floating toolbar live from **Settings → General → Toolbar Size** across four integer-aligned logical-pixel presets—or choose **Custom** and drag the **`50%`–`250%` Custom Scale slider** (`1%` steps, `PageUp`/`PageDown` `5%` steps)—without touching `QT_SCALE_FACTOR`, overlay geometry, `RulerTool` physical-pixel math, eraser radii, or `SettingsDialog` DPI scaling:
 
-| Preset | Scale | Button / Icon | Drag Handle | Margin / Spacing / Separator | 11-Button Size |
+| Preset / Range | Scale | Button / Icon | Drag Handle | Margin / Spacing / Separator | 11-Button Size |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Small** | `0.75×` | `34×34` / `20 px` | `34×14` | `6` / `4` / `1 px` | `46×454 px` |
-| **Medium** *(default)* | `1.00×` | `46×46` / `28 px` | `46×18` | `8` / `6` / `2 px` | `62×622 px` |
-| **Large** | `1.25×` | `58×58` / `34 px` | `58×22` | `10` / `8` / `2 px` | `78×788 px` |
-| **Extra Large** | `1.50×` | `68×68` / `40 px` | `68×26` | `12` / `9` / `2 px` | `92×919 px` |
+| **Custom Min** | `50%` (`0.50×`) | `24×24` / `14 px` | `24×12` | `4` / `3` / `1 px` | `32×325 px` |
+| **Small** | `75%` (`0.75×`) | `34×34` / `20 px` | `34×14` | `6` / `4` / `1 px` | `46×454 px` |
+| **Medium** *(default)* | `100%` (`1.00×`) | `46×46` / `28 px` | `46×18` | `8` / `6` / `2 px` | `62×622 px` |
+| **Large** | `125%` (`1.25×`) | `58×58` / `34 px` | `58×22` | `10` / `8` / `2 px` | `78×788 px` |
+| **Extra Large** | `150%` (`1.50×`) | `68×68` / `40 px` | `68×26` | `12` / `9` / `2 px` | `92×919 px` |
+| **Custom Max** | `250%` (`2.50×`) | `115×115` / `70 px` | `115×45` | `20` / `15` / `4 px` | `155×1553 px` |
 
+- **Edge-case guardrails:** The **`50%` floor** preserves a `24×24 px` minimum clickable target (WCAG 2.2 SC 2.5.8), keeps the drag handle `>= 12 px` tall, and prevents icon clipping inside buttons or handles. The **`250%` ceiling** renders crisp vector SVGs at up to `115×115 px` on large/4K monitors while smooth `1%` viewport height/width clamping keeps every button—including **Settings**—reachable on shorter displays without overwriting your saved preference.
 - **Unified theme + size composition:** Switching themes never resets button dimensions or border radii, and resizing never overwrites theme colors. Open right-click flyout popups dismiss cleanly on resize so they never drift off misaligned buttons.
-- **Viewport-aware placement & automatic step-down:** Initial placement uses `QScreen.availableGeometry()` (respecting taskbars and docks). Growing a right-docked toolbar expands **leftward** instead of clipping off-screen, dragging across monitors re-clamps on release, and unplugging or shrinking a display automatically steps down the *effective* size (down to a floor of **Small**) while keeping your *requested* preset saved in `settings.json`—displaying an inline notice in Settings until you return to a taller screen.
+- **Viewport-aware placement & automatic step-down:** Initial placement uses `QScreen.availableGeometry()` (respecting taskbars and docks). Growing a right-docked toolbar expands **leftward** instead of clipping off-screen, dragging across monitors re-clamps on release, and unplugging or shrinking a display automatically clamps the *effective* size (stepping presets down to **Small** or custom percentages smoothly down to **50%**) while keeping your *requested* setting saved in `settings.json`—displaying an inline notice in Settings until you return to a taller screen.
 
-![OSPR Floating Toolbar rendered side-by-side at Small (46x454), Medium (62x622), Large (78x788), and Extra Large (92x919) logical pixel presets with crisp scaled SVG icons](docs/images/guide/17-toolbar-size-presets.png)
+![OSPR Floating Toolbar rendered side-by-side from Custom 50% (32x325) through Small, Medium, Large, Extra Large, and Custom 200% (124x1244) logical pixel sizes with crisp scaled original blue SVG icons](docs/images/guide/17-toolbar-size-presets.png)
 
 ## Platform Caveats
 

@@ -31,7 +31,11 @@ from ospr.models.stroke import (
     MIN_STROKE_LINE_WIDTH,
 )
 from ospr.overlay.screen_drawing_overlay_window import MarkingVisibilityState
-from ospr.settings.models import ThemeMode, ToolbarSize
+from ospr.settings.models import (
+    DEFAULT_TOOLBAR_SCALE_PERCENT,
+    ThemeMode,
+    ToolbarSize,
+)
 from ospr.settings.theme import (
     ThemePalette,
     build_drag_handle_stylesheet,
@@ -40,10 +44,13 @@ from ospr.settings.theme import (
     get_theme_palette,
 )
 from ospr.settings.toolbar_size import (
+    TOOLBAR_SIZE_TO_PERCENT,
     ToolbarMetrics,
+    clamp_toolbar_scale_percent,
     compute_clamped_position,
     compute_initial_toolbar_position,
     get_toolbar_metrics,
+    resolve_effective_custom_scale_percent,
     resolve_effective_toolbar_size,
 )
 from ospr.toolbar.tool_context_popup import SectionEraserPopup, ToolContextPopup
@@ -133,13 +140,16 @@ class FloatingToolbarWindow(QWidget):
         *,
         theme: ThemeMode = ThemeMode.DARK,
         toolbar_size: ToolbarSize = ToolbarSize.MEDIUM,
+        custom_toolbar_scale_percent: int = DEFAULT_TOOLBAR_SCALE_PERCENT,
     ) -> None:
         """Initialize the floating toolbar window.
 
         Args:
             parent_widget: Optional parent widget.
             theme: Initial UI chrome ``ThemeMode`` (ADR 7).
-            toolbar_size: Initial requested ``ToolbarSize`` preset (ADR 8).
+            toolbar_size: Initial requested ``ToolbarSize`` preset or ``CUSTOM`` (ADR 8).
+            custom_toolbar_scale_percent: Requested scale percentage in ``[50, 250]``
+                used when ``toolbar_size`` is ``ToolbarSize.CUSTOM``.
         """
         super().__init__(parent_widget)
 
@@ -159,18 +169,29 @@ class FloatingToolbarWindow(QWidget):
         self._visibility_state: MarkingVisibilityState = MarkingVisibilityState()
         self._current_palette: ThemePalette = get_theme_palette(theme)
         self._current_size: ToolbarSize = toolbar_size
+        self._requested_scale_percent: int = clamp_toolbar_scale_percent(
+            custom_toolbar_scale_percent
+        )
         self._effective_size: ToolbarSize = toolbar_size
+        self._effective_scale_percent: int = (
+            self._requested_scale_percent
+            if toolbar_size is ToolbarSize.CUSTOM
+            else TOOLBAR_SIZE_TO_PERCENT[toolbar_size]
+        )
         self._last_dpr: float = max(1.0, float(self.devicePixelRatioF()))
         self._connected_screens: set[QScreen] = set()
 
         self._initialize_user_interface()
-        self._effective_size = self._resolve_effective_size_for_screen(
-            self._current_size,
-            screen=QApplication.primaryScreen(),
+        self._effective_size, self._effective_scale_percent = (
+            self._resolve_effective_state(
+                self._current_size,
+                self._requested_scale_percent,
+                screen=QApplication.primaryScreen(),
+            )
         )
         self._apply_appearance(
             self._current_palette,
-            get_toolbar_metrics(self._effective_size),
+            self.current_metrics,
         )
         self._position_toolbar_on_screen()
         self._connect_screen_signals()
@@ -182,18 +203,31 @@ class FloatingToolbarWindow(QWidget):
 
     @property
     def requested_toolbar_size(self) -> ToolbarSize:
-        """Return the user's requested ``ToolbarSize`` preset."""
+        """Return the user's requested ``ToolbarSize`` preset or ``CUSTOM``."""
         return self._current_size
 
     @property
     def effective_toolbar_size(self) -> ToolbarSize:
-        """Return the active screen-clamped ``ToolbarSize`` preset."""
+        """Return the active screen-clamped ``ToolbarSize`` preset or ``CUSTOM``."""
         return self._effective_size
+
+    @property
+    def requested_scale_percent(self) -> int:
+        """Return the requested custom scale percentage (clamped to ``[50, 250]``)."""
+        return self._requested_scale_percent
+
+    @property
+    def effective_scale_percent(self) -> int:
+        """Return the effective rendered toolbar scale percentage after clamping."""
+        return self._effective_scale_percent
 
     @property
     def current_metrics(self) -> ToolbarMetrics:
         """Return the ``ToolbarMetrics`` currently applied to the toolbar."""
-        return get_toolbar_metrics(self._effective_size)
+        return get_toolbar_metrics(
+            self._effective_size,
+            self._effective_scale_percent,
+        )
 
     @property
     def separators(self) -> tuple[QFrame, ...]:
@@ -592,27 +626,41 @@ class FloatingToolbarWindow(QWidget):
                 return geometry
         return QRect(0, 0, 1920, 1080)
 
-    def _resolve_effective_size_for_screen(
+    def _resolve_effective_state(
         self,
-        requested: ToolbarSize,
+        requested_size: ToolbarSize,
+        requested_scale_percent: int,
         *,
         screen: QScreen | None = None,
         excluded_screen: QScreen | None = None,
-    ) -> ToolbarSize:
-        """Compute effective ``ToolbarSize`` clamped to the active screen's height."""
+    ) -> tuple[ToolbarSize, int]:
+        """Compute viewport-clamped ``(effective_size, effective_scale_percent)``."""
         target_screen: QScreen | None = (
             screen
             if screen is not None and screen is not excluded_screen
             else self._active_screen(excluded_screen=excluded_screen)
         )
         bounds: QRect = self._available_bounds_for_screen(target_screen)
-        return resolve_effective_toolbar_size(
-            requested=requested,
+        if requested_size is ToolbarSize.CUSTOM:
+            effective_percent: int = resolve_effective_custom_scale_percent(
+                requested_percent=requested_scale_percent,
+                button_count=len(self._all_buttons),
+                separator_count=len(self._separators),
+                available_height=bounds.height(),
+                available_width=bounds.width(),
+                margin=_EFFECTIVE_HEIGHT_MARGIN,
+            )
+            return ToolbarSize.CUSTOM, effective_percent
+
+        effective_preset: ToolbarSize = resolve_effective_toolbar_size(
+            requested=requested_size,
             button_count=len(self._all_buttons),
             separator_count=len(self._separators),
             available_height=bounds.height(),
+            available_width=bounds.width(),
             margin=_EFFECTIVE_HEIGHT_MARGIN,
         )
+        return effective_preset, TOOLBAR_SIZE_TO_PERCENT[effective_preset]
 
     def _dismiss_open_popups(self) -> None:
         """Hide any open right-click flyout popups so they never drift off resized buttons."""
@@ -719,33 +767,42 @@ class FloatingToolbarWindow(QWidget):
     def apply_theme(self, palette: ThemePalette) -> None:
         """Apply a new ``ThemePalette`` live without altering toolbar size metrics."""
         self._current_palette = palette
-        self._apply_appearance(
-            self._current_palette,
-            get_toolbar_metrics(self._effective_size),
-        )
+        self._apply_appearance(self._current_palette, self.current_metrics)
 
-    def apply_size(self, size: ToolbarSize) -> None:
-        """Apply a requested ``ToolbarSize`` live with viewport clamping (ADR 8)."""
+    def apply_size(
+        self,
+        size: ToolbarSize,
+        custom_scale_percent: int | None = None,
+    ) -> None:
+        """Apply a requested preset or custom scale live with viewport clamping."""
         previous_requested: ToolbarSize = self._current_size
+        previous_requested_percent: int = self._requested_scale_percent
         previous_effective: ToolbarSize = self._effective_size
+        previous_effective_percent: int = self._effective_scale_percent
         previous_rect: QRect = self.frameGeometry()
 
         self._current_size = size
+        if custom_scale_percent is not None:
+            self._requested_scale_percent = clamp_toolbar_scale_percent(
+                custom_scale_percent
+            )
         target_screen: QScreen | None = self._active_screen()
-        new_effective: ToolbarSize = self._resolve_effective_size_for_screen(
-            size,
+        new_effective, new_effective_percent = self._resolve_effective_state(
+            self._current_size,
+            self._requested_scale_percent,
             screen=target_screen,
         )
-        metrics_changed: bool = new_effective is not previous_effective
+        metrics_changed: bool = (
+            new_effective is not previous_effective
+            or new_effective_percent != previous_effective_percent
+        )
         self._effective_size = new_effective
+        self._effective_scale_percent = new_effective_percent
 
         if metrics_changed:
             self._dismiss_open_popups()
 
-        self._apply_appearance(
-            self._current_palette,
-            get_toolbar_metrics(self._effective_size),
-        )
+        self._apply_appearance(self._current_palette, self.current_metrics)
 
         bounds: QRect = self._available_bounds_for_screen(target_screen)
         clamped_pos: QPoint = compute_clamped_position(
@@ -759,7 +816,9 @@ class FloatingToolbarWindow(QWidget):
 
         if (
             self._current_size is not previous_requested
+            or self._requested_scale_percent != previous_requested_percent
             or self._effective_size is not previous_effective
+            or self._effective_scale_percent != previous_effective_percent
         ):
             self.effective_size_changed.emit(self._current_size, self._effective_size)
 
@@ -773,22 +832,26 @@ class FloatingToolbarWindow(QWidget):
             excluded_screen=excluded_screen
         )
         previous_effective: ToolbarSize = self._effective_size
+        previous_effective_percent: int = self._effective_scale_percent
         previous_rect: QRect = self.frameGeometry()
 
-        new_effective: ToolbarSize = self._resolve_effective_size_for_screen(
+        new_effective, new_effective_percent = self._resolve_effective_state(
             self._current_size,
+            self._requested_scale_percent,
             screen=target_screen,
             excluded_screen=excluded_screen,
         )
+        metrics_changed: bool = (
+            new_effective is not previous_effective
+            or new_effective_percent != previous_effective_percent
+        )
         new_dpr: float = max(1.0, float(self.devicePixelRatioF()))
-        if new_effective is not previous_effective or new_dpr != self._last_dpr:
-            if new_effective is not previous_effective:
+        if metrics_changed or new_dpr != self._last_dpr:
+            if metrics_changed:
                 self._dismiss_open_popups()
             self._effective_size = new_effective
-            self._apply_appearance(
-                self._current_palette,
-                get_toolbar_metrics(self._effective_size),
-            )
+            self._effective_scale_percent = new_effective_percent
+            self._apply_appearance(self._current_palette, self.current_metrics)
 
         bounds: QRect = self._available_bounds_for_screen(target_screen)
         clamped_pos: QPoint = compute_clamped_position(
@@ -801,7 +864,7 @@ class FloatingToolbarWindow(QWidget):
             self._dismiss_open_popups()
             self.move(clamped_pos)
 
-        if self._effective_size is not previous_effective:
+        if metrics_changed:
             self.effective_size_changed.emit(self._current_size, self._effective_size)
 
     def _connect_screen_signals(self) -> None:
