@@ -70,5 +70,6 @@ Implemented
   - Every new UI widget or dialog added in the future must read colors from `ThemePalette` rather than hardcoding hex/RGBA values, or it will look mismatched in one mode.
   - If `QFileDialog` is used on Windows, Qt's native dialog follows the OS theme rather than OSPR's internal `ThemeMode` toggle (acceptable native behavior, unless non-native Qt dialogs are used, which feel less familiar).
 - **Neutral / Follow-up:**
-  - `FloatingToolbarWindow` promotes `separator` from a local variable to `self._separators`, re-tints SVG icons dynamically, forwards palette tokens to `ToolContextPopup.apply_theme(...)`, and replaces `_TOOLBAR_BUTTON_STYLESHEET` / `_DRAG_HANDLE_STYLESHEET` with generated stylesheets.
+  - `FloatingToolbarWindow` promotes `separator` from a local variable to `self._separators`, forwards palette tokens to `ToolContextPopup.apply_theme(...)`, and replaces `_TOOLBAR_BUTTON_STYLESHEET` / `_DRAG_HANDLE_STYLESHEET` with generated stylesheets.
+  - **Follow-up adjustment:** By explicit user preference, the 13 floating-toolbar/drag-handle SVGs retain their original `#1E3A5F` blue artwork across both themes while button/handle/separator backgrounds and borders switch between Dark and Light mode; `OSPR LOGO.svg` in the About tab continues to tint `#93c5fd` (Dark) / `#1b365d` (Light).
   - A future ADR can optionally add `ThemeMode.SYSTEM` (following `QApplication.styleHints().colorScheme()`) or user-customizable stroke pen colors independently of UI chrome theme.

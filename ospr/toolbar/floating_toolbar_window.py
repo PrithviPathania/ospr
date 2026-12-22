@@ -38,7 +38,6 @@ from ospr.settings.theme import (
     build_separator_stylesheet,
     build_toolbar_button_stylesheet,
     get_theme_palette,
-    parse_css_color_rgba,
 )
 from ospr.settings.toolbar_size import (
     ToolbarMetrics,
@@ -55,12 +54,6 @@ from ospr.tools.section_eraser_tool import DEFAULT_SECTION_ERASER_RADIUS
 _INITIAL_SCREEN_MARGIN: int = 12
 _CLAMP_SCREEN_MARGIN: int = 8
 _EFFECTIVE_HEIGHT_MARGIN: int = 16
-
-
-def _qcolor_from_css(color: str) -> QColor:
-    """Convert a hex or QSS ``rgba(r, g, b, a)`` string into a valid ``QColor``."""
-    red, green, blue, alpha = parse_css_color_rgba(color)
-    return QColor(red, green, blue, alpha)
 
 
 def _load_tinted_svg_pixmap(
@@ -101,33 +94,19 @@ def _load_tinted_svg_pixmap(
     return pixmap
 
 
-def _build_tinted_svg_icon(
+def _build_svg_icon(
     icon_filename: str,
     logical_size: QSize,
     device_pixel_ratio: float,
-    *,
-    normal_color: QColor,
-    checked_color: QColor,
-    disabled_color: QColor,
 ) -> QIcon:
-    """Build a multi-state ``QIcon`` with monochrome SVG artwork re-tinted per state."""
-    icon: QIcon = QIcon()
-    normal_pixmap: QPixmap = _load_tinted_svg_pixmap(
-        icon_filename, logical_size, device_pixel_ratio, normal_color
+    """Build a crisp HiDPI ``QIcon`` preserving the original SVG color (``#1E3A5F``)."""
+    pixmap: QPixmap = _load_tinted_svg_pixmap(
+        icon_filename,
+        logical_size,
+        device_pixel_ratio,
+        tint_color=None,
     )
-    checked_pixmap: QPixmap = _load_tinted_svg_pixmap(
-        icon_filename, logical_size, device_pixel_ratio, checked_color
-    )
-    disabled_pixmap: QPixmap = _load_tinted_svg_pixmap(
-        icon_filename, logical_size, device_pixel_ratio, disabled_color
-    )
-    icon.addPixmap(normal_pixmap, QIcon.Mode.Normal, QIcon.State.Off)
-    icon.addPixmap(normal_pixmap, QIcon.Mode.Active, QIcon.State.Off)
-    icon.addPixmap(checked_pixmap, QIcon.Mode.Normal, QIcon.State.On)
-    icon.addPixmap(checked_pixmap, QIcon.Mode.Active, QIcon.State.On)
-    icon.addPixmap(disabled_pixmap, QIcon.Mode.Disabled, QIcon.State.Off)
-    icon.addPixmap(disabled_pixmap, QIcon.Mode.Disabled, QIcon.State.On)
-    return icon
+    return QIcon(pixmap)
 
 
 class FloatingToolbarWindow(QWidget):
@@ -688,13 +667,6 @@ class FloatingToolbarWindow(QWidget):
             metrics.handle_icon_size, metrics.handle_icon_size
         )
 
-        normal_icon_color: QColor = _qcolor_from_css(palette.button_text)
-        disabled_icon_color: QColor = _qcolor_from_css(palette.button_disabled_text)
-        default_checked_color: QColor = _qcolor_from_css(palette.button_checked_text)
-        standby_checked_color: QColor = _qcolor_from_css(palette.standby_checked_text)
-        hide_all_checked_color: QColor = _qcolor_from_css(palette.hide_all_checked_text)
-        handle_icon_color: QColor = _qcolor_from_css(palette.handle_text)
-
         self._layout.setContentsMargins(
             metrics.margin,
             metrics.margin,
@@ -709,7 +681,7 @@ class FloatingToolbarWindow(QWidget):
                 "dotsDragHandle.svg",
                 handle_icon_logical_size,
                 dpr,
-                handle_icon_color,
+                tint_color=None,
             )
         )
         self._drag_handle.setStyleSheet(handle_stylesheet)
@@ -718,22 +690,8 @@ class FloatingToolbarWindow(QWidget):
             sep.setFixedHeight(metrics.separator_height)
             sep.setStyleSheet(separator_stylesheet)
 
-        self._eye_open_icon = _build_tinted_svg_icon(
-            "eye.svg",
-            icon_logical_size,
-            dpr,
-            normal_color=normal_icon_color,
-            checked_color=hide_all_checked_color,
-            disabled_color=disabled_icon_color,
-        )
-        self._eye_closed_icon = _build_tinted_svg_icon(
-            "eyeClosed.svg",
-            icon_logical_size,
-            dpr,
-            normal_color=normal_icon_color,
-            checked_color=hide_all_checked_color,
-            disabled_color=disabled_icon_color,
-        )
+        self._eye_open_icon = _build_svg_icon("eye.svg", icon_logical_size, dpr)
+        self._eye_closed_icon = _build_svg_icon("eyeClosed.svg", icon_logical_size, dpr)
 
         for button in self._all_buttons:
             button.setFixedSize(metrics.button_size, metrics.button_size)
@@ -741,19 +699,11 @@ class FloatingToolbarWindow(QWidget):
             button.setStyleSheet(button_stylesheet)
             if button is self._hide_all_button:
                 continue
-            checked_color: QColor = (
-                standby_checked_color
-                if button is self._standby_button
-                else default_checked_color
-            )
             button.setIcon(
-                _build_tinted_svg_icon(
+                _build_svg_icon(
                     self._button_icon_files[button],
                     icon_logical_size,
                     dpr,
-                    normal_color=normal_icon_color,
-                    checked_color=checked_color,
-                    disabled_color=disabled_icon_color,
                 )
             )
 

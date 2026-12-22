@@ -2873,6 +2873,11 @@ class TestThemeAndToolbarSizeIntegration(OsprTestCase):
         for y in range(image.height()):
             for x in range(image.width()):
                 color = image.pixelColor(x, y)
+                if color.alpha() == 255:
+                    return (color.red(), color.green(), color.blue())
+        for y in range(image.height()):
+            for x in range(image.width()):
+                color = image.pixelColor(x, y)
                 if color.alpha() >= 200:
                     return (color.red(), color.green(), color.blue())
         raise AssertionError("Expected at least one opaque pixel in rendered SVG.")
@@ -2958,7 +2963,8 @@ class TestThemeAndToolbarSizeIntegration(OsprTestCase):
         self.assertEqual(toolbar.current_palette, LIGHT_PALETTE)
         self.assertEqual(dialog.current_palette, LIGHT_PALETTE)
 
-        # All monochrome SVG icons (buttons, eye open/closed, drag handle) re-tinted
+        # Toolbar SVG icons preserve their original blue artwork (#1E3A5F) in both
+        # themes — only backgrounds/borders/chrome switch between Dark and Light.
         light_btn_rgb = self._first_opaque_pixel_rgb(
             toolbar.settings_button.icon()
             .pixmap(QSize(28, 28), QIcon.Mode.Normal, QIcon.State.Off)
@@ -2972,18 +2978,23 @@ class TestThemeAndToolbarSizeIntegration(OsprTestCase):
             .pixmap(QSize(28, 28), QIcon.Mode.Normal, QIcon.State.Off)
             .toImage()
         )
-        self.assertNotEqual(dark_btn_rgb, light_btn_rgb)
-        self.assertNotEqual(dark_handle_rgb, light_handle_rgb)
-        self.assertNotEqual(dark_eye_open_rgb, light_eye_open_rgb)
+        self.assertEqual(dark_btn_rgb, (30, 58, 95))
+        self.assertEqual(light_btn_rgb, (30, 58, 95))
+        self.assertEqual(dark_handle_rgb, (30, 58, 95))
+        self.assertEqual(light_handle_rgb, (30, 58, 95))
+        self.assertEqual(dark_eye_open_rgb, (30, 58, 95))
+        self.assertEqual(light_eye_open_rgb, (30, 58, 95))
+        self.assertIn(LIGHT_PALETTE.button_bg, toolbar.settings_button.styleSheet())
+        self.assertIn(LIGHT_PALETTE.handle_bg, toolbar.drag_handle.styleSheet())
 
-        # Checked state and Hide All eye-closed icon remain high-contrast white
+        # Hide All eye-closed icon also preserves original #1E3A5F blue artwork
         toolbar.set_visibility_state(MarkingVisibilityState(hide_all=True))
         eye_closed_checked_rgb = self._first_opaque_pixel_rgb(
             toolbar.hide_all_button.icon()
             .pixmap(QSize(28, 28), QIcon.Mode.Normal, QIcon.State.On)
             .toImage()
         )
-        self.assertEqual(eye_closed_checked_rgb, (255, 255, 255))
+        self.assertEqual(eye_closed_checked_rgb, (30, 58, 95))
 
         # All 4 flyout popups received Light theme QSS
         self.assertNotEqual(
