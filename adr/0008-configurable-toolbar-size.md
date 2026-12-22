@@ -74,7 +74,7 @@ We will introduce a persisted **Toolbar Size** setting with four discrete intege
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 
@@ -89,4 +89,4 @@ Proposed
   - Any future test checking hardcoded `button.width() == 46` remains valid only at default `ToolbarSize.MEDIUM`.
 - **Neutral / Follow-up:**
   - Coordinates directly with [ADR 7](0007-dark-and-light-mode-toggle.md) through `_apply_appearance(palette, metrics)`.
-  - Existing SVG `QIcon`s / `dotsDragHandle.svg` `QPixmap` scale automatically via `button_icon_size` and `handle_icon_size` in `ToolbarMetrics` without blurring.
+  - **Follow-up enhancement (Custom scale slider):** Added `ToolbarSize.CUSTOM = "custom"` and `custom_toolbar_scale_percent: int = 100` (`[50, 250]`) controlled by a live horizontal `QSlider` (`50%`–`250%`, `1%` steps) in **Settings → General → Appearance**. `compute_toolbar_metrics_for_percent()` returns exact preset metrics at `75`/`100`/`125`/`150` and enforces safe floors (`>= 24×24` button target per WCAG 2.2 SC 2.5.8, `>= 12 px` drag handle, icon padding preventing clipping, `1–4 px` separators) down to `50%` and crisp vector SVG scaling up to `250%`. `resolve_effective_custom_scale_percent()` smoothly clamps in `1%` steps against both available height and width without mutating the saved preference, flooring at `50%` on tiny screens.

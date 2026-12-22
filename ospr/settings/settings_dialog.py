@@ -1,15 +1,17 @@
-"""Modeless single-instance SettingsDialog for OSPR (ADRs 5 & 6)."""
+"""Modeless single-instance SettingsDialog for OSPR (ADRs 5, 6, 7 & 8)."""
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSlider,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -24,241 +26,32 @@ from ospr.settings.about_info import (
 from ospr.settings.about_tab import AboutTab
 from ospr.settings.keybinds_tab import KeybindsTab
 from ospr.settings.manager import SettingsManager
-from ospr.settings.models import AppSettings, ThemeMode, ToolbarSize
+from ospr.settings.models import (
+    MAX_TOOLBAR_SCALE_PERCENT,
+    MIN_TOOLBAR_SCALE_PERCENT,
+    AppSettings,
+    ThemeMode,
+    ToolbarSize,
+)
+from ospr.settings.theme import (
+    ThemePalette,
+    build_dialog_stylesheet,
+    get_theme_palette,
+)
+from ospr.settings.toolbar_size import (
+    TOOLBAR_SIZE_ALL_OPTIONS,
+    TOOLBAR_SIZE_LABELS,
+    TOOLBAR_SIZE_SHORT_LABELS,
+    clamp_toolbar_scale_percent,
+    format_toolbar_size_label,
+    is_toolbar_size_smaller,
+    toolbar_size_to_percent,
+)
 
 _THEME_LABELS: dict[ThemeMode, str] = {
     ThemeMode.DARK: "Dark",
     ThemeMode.LIGHT: "Light",
 }
-
-_TOOLBAR_SIZE_LABELS: dict[ToolbarSize, str] = {
-    ToolbarSize.SMALL: "Small (0.75×)",
-    ToolbarSize.MEDIUM: "Medium (1.0×)",
-    ToolbarSize.LARGE: "Large (1.25×)",
-    ToolbarSize.EXTRA_LARGE: "Extra Large (1.5×)",
-}
-
-_SETTINGS_DIALOG_STYLESHEET: str = """
-QDialog#osprSettingsDialog {
-    background-color: #161822;
-    color: #f3f4f6;
-}
-QTabWidget::pane {
-    border: 1px solid rgba(255, 255, 255, 28);
-    border-radius: 8px;
-    background-color: #1c1f2b;
-    top: -1px;
-}
-QTabBar::tab {
-    background-color: #161822;
-    color: #9ca3af;
-    border: 1px solid rgba(255, 255, 255, 24);
-    border-bottom: none;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    padding: 7px 14px;
-    margin-right: 4px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QTabBar::tab:hover {
-    color: #e5e7eb;
-    background-color: #232736;
-}
-QTabBar::tab:selected {
-    background-color: #1c1f2b;
-    color: #ffffff;
-    border-color: rgba(96, 165, 250, 140);
-}
-QTabWidget#aboutSubTabs::pane {
-    background-color: #161822;
-    border: 1px solid rgba(255, 255, 255, 22);
-    border-radius: 6px;
-}
-QTabWidget#aboutSubTabs > QTabBar::tab {
-    padding: 5px 11px;
-    font-size: 11px;
-}
-QFrame#settingsCard {
-    background-color: #232736;
-    border: 1px solid rgba(255, 255, 255, 26);
-    border-radius: 8px;
-}
-QFrame#settingsNoticeBox {
-    background-color: #1f2536;
-    border: 1px solid rgba(96, 165, 250, 75);
-    border-radius: 6px;
-}
-QFrame#logoBadge {
-    background-color: #161822;
-    border: 1px solid rgba(147, 197, 253, 85);
-    border-radius: 12px;
-}
-QFrame#settingsDivider {
-    background-color: rgba(255, 255, 255, 24);
-    border: none;
-}
-QLabel {
-    color: #f3f4f6;
-    font-size: 12px;
-    background: transparent;
-}
-QLabel#sectionTitleLabel {
-    color: #f8fafc;
-    font-size: 13px;
-    font-weight: 700;
-}
-QLabel#aboutTitleLabel {
-    color: #f8fafc;
-    font-size: 15px;
-    font-weight: 700;
-}
-QLabel#mutedLabel {
-    color: #9ca3af;
-    font-size: 11px;
-}
-QLabel#fieldLabel {
-    color: #cbd5e1;
-    font-size: 12px;
-    font-weight: 600;
-}
-QLabel#valuePill {
-    background-color: #161822;
-    color: #e2e8f0;
-    border: 1px solid rgba(255, 255, 255, 32);
-    border-radius: 5px;
-    padding: 3px 10px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QLabel#versionPill {
-    background-color: rgba(37, 99, 235, 190);
-    color: #ffffff;
-    border: 1px solid #60a5fa;
-    border-radius: 5px;
-    padding: 2px 8px;
-    font-size: 11px;
-    font-weight: 700;
-}
-QLabel#settingsNoticeLabel {
-    background-color: #232736;
-    color: #cbd5e1;
-    border: 1px solid rgba(96, 165, 250, 70);
-    border-radius: 6px;
-    padding: 8px 10px;
-    font-size: 11px;
-}
-QLabel#tableHeaderLabel {
-    color: #94a3b8;
-    font-size: 11px;
-    font-weight: 700;
-}
-QLabel#keybindBadge {
-    background-color: #161822;
-    color: #93c5fd;
-    border: 1px solid rgba(147, 197, 253, 95);
-    border-radius: 5px;
-    padding: 2px 8px;
-    font-size: 11px;
-    font-weight: 700;
-}
-QLabel#keybindScopeLabel {
-    color: #cbd5e1;
-    font-size: 11px;
-    font-weight: 600;
-}
-QLabel#keybindActionLabel {
-    color: #e5e7eb;
-    font-size: 11px;
-}
-QLabel#statusFeedbackLabel {
-    color: #86efac;
-    font-size: 11px;
-    font-weight: 600;
-}
-QLabel#footerVersionLabel {
-    color: #9ca3af;
-    font-size: 11px;
-    font-weight: 600;
-}
-QLineEdit {
-    background-color: #161822;
-    color: #e2e8f0;
-    border: 1px solid rgba(255, 255, 255, 30);
-    border-radius: 5px;
-    padding: 4px 8px;
-    font-size: 11px;
-}
-QPlainTextEdit {
-    background-color: #12141d;
-    color: #e2e8f0;
-    border: 1px solid rgba(255, 255, 255, 24);
-    border-radius: 6px;
-    padding: 6px;
-}
-QScrollArea#keybindsScrollArea, QWidget#keybindsContent {
-    background: transparent;
-}
-QPushButton#primaryButton {
-    background-color: #2563eb;
-    color: #ffffff;
-    border: 1px solid #60a5fa;
-    border-radius: 6px;
-    padding: 6px 16px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QPushButton#primaryButton:hover {
-    background-color: #1d4ed8;
-}
-QPushButton#secondaryButton {
-    background-color: #2d3346;
-    color: #f3f4f6;
-    border: 1px solid rgba(255, 255, 255, 36);
-    border-radius: 6px;
-    padding: 5px 12px;
-    font-size: 11px;
-    font-weight: 600;
-}
-QPushButton#secondaryButton:hover {
-    background-color: #394058;
-    border-color: rgba(255, 255, 255, 70);
-}
-QPushButton#secondaryButton:disabled {
-    background-color: rgba(45, 51, 70, 110);
-    color: rgba(243, 244, 246, 90);
-    border-color: rgba(255, 255, 255, 16);
-}
-QPushButton#dangerButton {
-    background-color: rgba(185, 28, 28, 190);
-    color: #ffffff;
-    border: 1px solid rgba(248, 113, 113, 150);
-    border-radius: 6px;
-    padding: 6px 14px;
-    font-size: 12px;
-    font-weight: 600;
-}
-QPushButton#dangerButton:hover {
-    background-color: rgba(220, 38, 38, 220);
-}
-QScrollBar:vertical {
-    background: #161822;
-    width: 10px;
-    margin: 2px;
-    border-radius: 5px;
-}
-QScrollBar::handle:vertical {
-    background: #394058;
-    min-height: 24px;
-    border-radius: 5px;
-}
-QScrollBar::handle:vertical:hover {
-    background: #4b5574;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-}
-"""
 
 
 class SettingsDialog(QDialog):
@@ -273,6 +66,10 @@ class SettingsDialog(QDialog):
         settings_manager: SettingsManager,
         hotkey_bindings: HotkeyBindings | None = None,
         parent: QWidget | None = None,
+        *,
+        effective_toolbar_size: ToolbarSize | None = None,
+        requested_scale_percent: int | None = None,
+        effective_scale_percent: int | None = None,
     ) -> None:
         """Initialize the modeless Settings dialog.
 
@@ -280,9 +77,19 @@ class SettingsDialog(QDialog):
             settings_manager: Shared ``SettingsManager`` coordinating persistence.
             hotkey_bindings: Optional ``HotkeyBindings`` shown on the Keybinds tab.
             parent: Optional parent widget.
+            effective_toolbar_size: Optional active clamped ``ToolbarSize`` for
+                displaying the automatic step-down hint when smaller than requested.
+            requested_scale_percent: Optional requested custom scale percentage.
+            effective_scale_percent: Optional active clamped scale percentage.
         """
         super().__init__(parent)
         self._settings_manager: SettingsManager = settings_manager
+        self._current_palette: ThemePalette = get_theme_palette(
+            self._settings_manager.settings.theme
+        )
+        self._effective_toolbar_size: ToolbarSize | None = effective_toolbar_size
+        self._requested_scale_percent: int | None = requested_scale_percent
+        self._effective_scale_percent: int | None = effective_scale_percent
 
         self.setObjectName("osprSettingsDialog")
         self.setWindowTitle("OSPR Settings")
@@ -292,9 +99,8 @@ class SettingsDialog(QDialog):
         # emit lastWindowClosed and terminate the entire OSPR process.
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setModal(False)
-        self.setMinimumSize(640, 520)
-        self.resize(680, 560)
-        self.setStyleSheet(_SETTINGS_DIALOG_STYLESHEET)
+        self.setMinimumSize(740, 560)
+        self.resize(760, 600)
 
         root_layout: QVBoxLayout = QVBoxLayout(self)
         root_layout.setContentsMargins(14, 14, 14, 12)
@@ -339,7 +145,13 @@ class SettingsDialog(QDialog):
         root_layout.addLayout(footer_layout)
 
         self._settings_manager.settings_changed.connect(self._on_settings_changed)
+        self.apply_theme(self._current_palette)
         self._sync_from_settings(self._settings_manager.settings)
+
+    @property
+    def current_palette(self) -> ThemePalette:
+        """Return the active ``ThemePalette`` applied to the dialog."""
+        return self._current_palette
 
     @property
     def tab_widget(self) -> QTabWidget:
@@ -372,6 +184,31 @@ class SettingsDialog(QDialog):
         return self._toolbar_size_value_label
 
     @property
+    def theme_buttons(self) -> dict[ThemeMode, QPushButton]:
+        """Return the Dark / Light segmented toggle buttons."""
+        return dict(self._theme_buttons)
+
+    @property
+    def toolbar_size_buttons(self) -> dict[ToolbarSize, QPushButton]:
+        """Return the Toolbar Size segmented selector buttons (4 presets + Custom)."""
+        return dict(self._toolbar_size_buttons)
+
+    @property
+    def toolbar_size_slider(self) -> QSlider:
+        """Return the smooth 50%–250% custom toolbar scale slider."""
+        return self._toolbar_size_slider
+
+    @property
+    def toolbar_scale_percent_label(self) -> QLabel:
+        """Return the live percentage readout label next to the scale slider."""
+        return self._toolbar_scale_percent_label
+
+    @property
+    def size_clamp_note_label(self) -> QLabel:
+        """Return the inline note shown when effective size steps down below requested."""
+        return self._size_clamp_note_label
+
+    @property
     def reset_defaults_button(self) -> QPushButton:
         """Return the 'Reset to Defaults' button."""
         return self._reset_defaults_button
@@ -391,27 +228,54 @@ class SettingsDialog(QDialog):
         """Return the Close button in the bottom-right footer."""
         return self._close_button
 
+    def apply_theme(self, palette: ThemePalette) -> None:
+        """Apply ``palette`` to this dialog and its About tab (ADR 7)."""
+        self._current_palette = palette
+        self.setStyleSheet(build_dialog_stylesheet(palette))
+        self._about_tab.apply_theme(palette)
+
+    def set_effective_toolbar_size(
+        self,
+        requested: ToolbarSize,
+        effective: ToolbarSize,
+        *,
+        requested_scale_percent: int | None = None,
+        effective_scale_percent: int | None = None,
+    ) -> None:
+        """Update the effective-size clamping hint inside the Appearance card (ADR 8)."""
+        self._effective_toolbar_size = effective
+        if requested_scale_percent is not None:
+            self._requested_scale_percent = requested_scale_percent
+        if effective_scale_percent is not None:
+            self._effective_scale_percent = effective_scale_percent
+        self._sync_size_clamp_note(
+            requested,
+            effective,
+            requested_scale_percent=self._requested_scale_percent,
+            effective_scale_percent=self._effective_scale_percent,
+        )
+
     def _build_general_tab(self) -> QWidget:
-        """Build the General / Appearance tab with synced settings and Reset to Defaults."""
+        """Build the General / Appearance tab with live theme and toolbar-size controls."""
         page: QWidget = QWidget(self)
         layout: QVBoxLayout = QVBoxLayout(page)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(12)
 
-        # Appearance card (persisted settings foundation ready for ADRs 7 & 8)
+        # Appearance card (ADRs 7 & 8)
         appearance_card: QFrame = QFrame(page)
         appearance_card.setObjectName("settingsCard")
         appearance_layout: QVBoxLayout = QVBoxLayout(appearance_card)
         appearance_layout.setContentsMargins(14, 12, 14, 12)
-        appearance_layout.setSpacing(8)
+        appearance_layout.setSpacing(10)
 
         appearance_title: QLabel = QLabel("Appearance", appearance_card)
         appearance_title.setObjectName("sectionTitleLabel")
         appearance_layout.addWidget(appearance_title)
 
         appearance_desc: QLabel = QLabel(
-            "Preferences are persisted locally in settings.json and apply "
-            "immediately without restarting OSPR.",
+            "Preferences are saved locally in settings.json and apply "
+            "immediately without restarting OSPR or altering canvas annotations.",
             appearance_card,
         )
         appearance_desc.setObjectName("mutedLabel")
@@ -421,33 +285,149 @@ class SettingsDialog(QDialog):
         grid: QGridLayout = QGridLayout()
         grid.setContentsMargins(0, 4, 0, 2)
         grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(8)
+        grid.setVerticalSpacing(10)
         grid.setColumnStretch(1, 1)
 
+        # Theme row (binary Dark / Light segmented toggle)
         theme_label: QLabel = QLabel("Theme:", appearance_card)
         theme_label.setObjectName("fieldLabel")
+
+        theme_row: QHBoxLayout = QHBoxLayout()
+        theme_row.setContentsMargins(0, 0, 0, 0)
+        theme_row.setSpacing(6)
+
+        self._theme_button_group: QButtonGroup = QButtonGroup(appearance_card)
+        self._theme_button_group.setExclusive(True)
+        self._theme_buttons: dict[ThemeMode, QPushButton] = {}
+        for mode in (ThemeMode.DARK, ThemeMode.LIGHT):
+            button: QPushButton = QPushButton(_THEME_LABELS[mode], appearance_card)
+            button.setObjectName("segmentedButton")
+            button.setCheckable(True)
+            button.setAccessibleName(f"{_THEME_LABELS[mode]} Theme")
+            button.setToolTip(f"Switch OSPR chrome to {_THEME_LABELS[mode]} mode")
+            button.clicked.connect(
+                lambda _checked, target=mode: self._on_theme_selected(target)
+            )
+            self._theme_button_group.addButton(button)
+            self._theme_buttons[mode] = button
+            theme_row.addWidget(button)
+
+        theme_row.addStretch(1)
         self._theme_value_label: QLabel = QLabel("", appearance_card)
         self._theme_value_label.setObjectName("valuePill")
+        self._theme_value_label.setAccessibleName("Active Theme")
+        self._theme_value_label.setMinimumWidth(64)
+        self._theme_value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        theme_row.addWidget(self._theme_value_label)
 
+        # Toolbar Size row (4 presets + Custom segmented selector)
         size_label: QLabel = QLabel("Toolbar Size:", appearance_card)
         size_label.setObjectName("fieldLabel")
+
+        size_row: QHBoxLayout = QHBoxLayout()
+        size_row.setContentsMargins(0, 0, 0, 0)
+        size_row.setSpacing(6)
+
+        self._toolbar_size_button_group: QButtonGroup = QButtonGroup(appearance_card)
+        self._toolbar_size_button_group.setExclusive(True)
+        self._toolbar_size_buttons: dict[ToolbarSize, QPushButton] = {}
+        for size in TOOLBAR_SIZE_ALL_OPTIONS:
+            short_label: str = TOOLBAR_SIZE_SHORT_LABELS[size]
+            full_label: str = (
+                f"Custom ({MIN_TOOLBAR_SCALE_PERCENT}%–{MAX_TOOLBAR_SCALE_PERCENT}%)"
+                if size is ToolbarSize.CUSTOM
+                else TOOLBAR_SIZE_LABELS[size]
+            )
+            size_button: QPushButton = QPushButton(short_label, appearance_card)
+            size_button.setObjectName("segmentedButton")
+            size_button.setCheckable(True)
+            size_button.setAccessibleName(f"Toolbar Size {full_label}")
+            size_button.setToolTip(f"Set floating toolbar size to {full_label}")
+            size_button.clicked.connect(
+                lambda _checked, target=size: self._on_toolbar_size_selected(target)
+            )
+            self._toolbar_size_button_group.addButton(size_button)
+            self._toolbar_size_buttons[size] = size_button
+            size_row.addWidget(size_button)
+
+        size_row.addStretch(1)
         self._toolbar_size_value_label: QLabel = QLabel("", appearance_card)
         self._toolbar_size_value_label.setObjectName("valuePill")
+        self._toolbar_size_value_label.setAccessibleName("Active Toolbar Size")
+        self._toolbar_size_value_label.setMinimumWidth(124)
+        self._toolbar_size_value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        size_row.addWidget(self._toolbar_size_value_label)
 
-        grid.addWidget(theme_label, 0, 0)
-        grid.addWidget(self._theme_value_label, 0, 1, Qt.AlignmentFlag.AlignLeft)
-        grid.addWidget(size_label, 1, 0)
-        grid.addWidget(self._toolbar_size_value_label, 1, 1, Qt.AlignmentFlag.AlignLeft)
-        appearance_layout.addLayout(grid)
+        # Smooth Custom Scale slider row (50%–250%)
+        slider_label: QLabel = QLabel("Custom Scale:", appearance_card)
+        slider_label.setObjectName("fieldLabel")
 
-        roadmap_note: QLabel = QLabel(
-            "Interactive Dark/Light theme switching (ADR 7) and toolbar scaling "
-            "(ADR 8) controls will appear here once implemented.",
+        slider_row: QHBoxLayout = QHBoxLayout()
+        slider_row.setContentsMargins(0, 0, 0, 0)
+        slider_row.setSpacing(8)
+
+        min_label: QLabel = QLabel(f"{MIN_TOOLBAR_SCALE_PERCENT}%", appearance_card)
+        min_label.setObjectName("mutedLabel")
+
+        self._toolbar_size_slider: QSlider = QSlider(
+            Qt.Orientation.Horizontal,
             appearance_card,
         )
-        roadmap_note.setObjectName("mutedLabel")
-        roadmap_note.setWordWrap(True)
-        appearance_layout.addWidget(roadmap_note)
+        self._toolbar_size_slider.setRange(
+            MIN_TOOLBAR_SCALE_PERCENT,
+            MAX_TOOLBAR_SCALE_PERCENT,
+        )
+        self._toolbar_size_slider.setSingleStep(1)
+        self._toolbar_size_slider.setPageStep(5)
+        self._toolbar_size_slider.setTickInterval(25)
+        self._toolbar_size_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self._toolbar_size_slider.setTracking(True)
+        self._toolbar_size_slider.setAccessibleName("Custom Toolbar Size Percentage")
+        self._toolbar_size_slider.setToolTip(
+            "Drag to scale the floating toolbar smoothly from "
+            f"{MIN_TOOLBAR_SCALE_PERCENT}% to {MAX_TOOLBAR_SCALE_PERCENT}%"
+        )
+        self._toolbar_size_slider.valueChanged.connect(
+            self._on_toolbar_scale_slider_changed
+        )
+
+        max_label: QLabel = QLabel(f"{MAX_TOOLBAR_SCALE_PERCENT}%", appearance_card)
+        max_label.setObjectName("mutedLabel")
+
+        self._toolbar_scale_percent_label: QLabel = QLabel("", appearance_card)
+        self._toolbar_scale_percent_label.setObjectName("valuePill")
+        self._toolbar_scale_percent_label.setMinimumWidth(52)
+        self._toolbar_scale_percent_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        slider_row.addWidget(min_label)
+        slider_row.addWidget(self._toolbar_size_slider, 1)
+        slider_row.addWidget(max_label)
+        slider_row.addWidget(self._toolbar_scale_percent_label)
+
+        grid.addWidget(theme_label, 0, 0)
+        grid.addLayout(theme_row, 0, 1)
+        grid.addWidget(size_label, 1, 0)
+        grid.addLayout(size_row, 1, 1)
+        grid.addWidget(slider_label, 2, 0)
+        grid.addLayout(slider_row, 2, 1)
+        appearance_layout.addLayout(grid)
+
+        self._size_clamp_note_label: QLabel = QLabel("", appearance_card)
+        self._size_clamp_note_label.setObjectName("warningLabel")
+        self._size_clamp_note_label.setWordWrap(True)
+        self._size_clamp_note_label.setVisible(False)
+        appearance_layout.addWidget(self._size_clamp_note_label)
+
+        size_hint_note: QLabel = QLabel(
+            "Theme changes affect UI chrome and HUD pills only—original blue toolbar "
+            "icons and annotation ink stay unchanged. Toolbar scaling spans "
+            f"{MIN_TOOLBAR_SCALE_PERCENT}%–{MAX_TOOLBAR_SCALE_PERCENT}% and "
+            "automatically clamps to fit your display so every button stays reachable.",
+            appearance_card,
+        )
+        size_hint_note.setObjectName("mutedLabel")
+        size_hint_note.setWordWrap(True)
+        appearance_layout.addWidget(size_hint_note)
         layout.addWidget(appearance_card)
 
         # Local persistence & Reset card
@@ -514,17 +494,116 @@ class SettingsDialog(QDialog):
         layout.addStretch(1)
         return page
 
+    def _sync_size_clamp_note(
+        self,
+        requested: ToolbarSize,
+        effective: ToolbarSize | None,
+        *,
+        requested_scale_percent: int | None = None,
+        effective_scale_percent: int | None = None,
+    ) -> None:
+        """Show a subtle note whenever effective size/scale clamps below requested."""
+        if (
+            requested is ToolbarSize.CUSTOM
+            and requested_scale_percent is not None
+            and effective_scale_percent is not None
+            and effective_scale_percent < requested_scale_percent
+        ):
+            self._size_clamp_note_label.setText(
+                f"Currently displaying at {effective_scale_percent}% to fit "
+                f"this screen's dimensions. Your requested Custom "
+                f"({requested_scale_percent}%) preference is saved and will restore "
+                "automatically on a larger display."
+            )
+            self._size_clamp_note_label.setVisible(True)
+            return
+
+        if effective is not None and is_toolbar_size_smaller(effective, requested):
+            self._size_clamp_note_label.setText(
+                f"Currently displaying at {TOOLBAR_SIZE_LABELS[effective]} to fit "
+                f"this screen's dimensions. Your requested "
+                f"{TOOLBAR_SIZE_LABELS[requested]} preference is saved and will "
+                "restore automatically on a larger display."
+            )
+            self._size_clamp_note_label.setVisible(True)
+            return
+
+        self._size_clamp_note_label.setText("")
+        self._size_clamp_note_label.setVisible(False)
+
     def _sync_from_settings(self, settings: AppSettings) -> None:
         """Refresh displayed preference controls to match ``settings``."""
         self._theme_value_label.setText(_THEME_LABELS[settings.theme])
         self._toolbar_size_value_label.setText(
-            _TOOLBAR_SIZE_LABELS[settings.toolbar_size]
+            format_toolbar_size_label(
+                settings.toolbar_size,
+                settings.custom_toolbar_scale_percent,
+            )
+        )
+
+        slider_percent: int = toolbar_size_to_percent(
+            settings.toolbar_size,
+            settings.custom_toolbar_scale_percent,
+        )
+        self._toolbar_scale_percent_label.setText(f"{slider_percent}%")
+        if self._toolbar_size_slider.value() != slider_percent:
+            self._toolbar_size_slider.blockSignals(True)
+            self._toolbar_size_slider.setValue(slider_percent)
+            self._toolbar_size_slider.blockSignals(False)
+
+        self._theme_button_group.blockSignals(True)
+        for mode, button in self._theme_buttons.items():
+            button.setChecked(mode is settings.theme)
+        self._theme_button_group.blockSignals(False)
+
+        self._toolbar_size_button_group.blockSignals(True)
+        for size, button in self._toolbar_size_buttons.items():
+            button.setChecked(size is settings.toolbar_size)
+        self._toolbar_size_button_group.blockSignals(False)
+
+        self._sync_size_clamp_note(
+            settings.toolbar_size,
+            self._effective_toolbar_size,
+            requested_scale_percent=self._requested_scale_percent,
+            effective_scale_percent=self._effective_scale_percent,
+        )
+
+    def _on_theme_selected(self, mode: ThemeMode) -> None:
+        """Persist and broadcast the selected ``ThemeMode`` immediately."""
+        self._reset_feedback_label.setVisible(False)
+        self._settings_manager.update(theme=mode)
+
+    def _on_toolbar_size_selected(self, size: ToolbarSize) -> None:
+        """Persist and broadcast the selected preset or Custom ``ToolbarSize``."""
+        self._reset_feedback_label.setVisible(False)
+        if size is ToolbarSize.CUSTOM:
+            self._settings_manager.update(
+                toolbar_size=ToolbarSize.CUSTOM,
+                custom_toolbar_scale_percent=clamp_toolbar_scale_percent(
+                    self._toolbar_size_slider.value()
+                ),
+            )
+            return
+        self._settings_manager.update(toolbar_size=size)
+
+    def _on_toolbar_scale_slider_changed(self, value: int) -> None:
+        """Switch to Custom toolbar scale and resize live as the slider moves."""
+        clamped: int = clamp_toolbar_scale_percent(value)
+        self._reset_feedback_label.setVisible(False)
+        self._toolbar_scale_percent_label.setText(f"{clamped}%")
+        self._settings_manager.update(
+            toolbar_size=ToolbarSize.CUSTOM,
+            custom_toolbar_scale_percent=clamped,
         )
 
     def _on_settings_changed(self, settings: object) -> None:
-        """Keep dialog controls synchronized whenever ``SettingsManager`` updates."""
-        if isinstance(settings, AppSettings):
-            self._sync_from_settings(settings)
+        """Keep dialog theme and controls synchronized whenever ``SettingsManager`` updates."""
+        if not isinstance(settings, AppSettings):
+            return
+        target_palette: ThemePalette = get_theme_palette(settings.theme)
+        if target_palette != self._current_palette:
+            self.apply_theme(target_palette)
+        self._sync_from_settings(settings)
 
     def _on_reset_defaults_clicked(self) -> None:
         """Restore default preferences immediately via ``SettingsManager``."""

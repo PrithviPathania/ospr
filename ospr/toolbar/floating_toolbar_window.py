@@ -5,12 +5,21 @@ from __future__ import annotations
 from importlib.resources import as_file, files
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QIcon, QMouseEvent, QPainter, QPixmap, QScreen
+from PySide6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QIcon,
+    QMouseEvent,
+    QPainter,
+    QPixmap,
+    QScreen,
+)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QLabel,
+    QLayout,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -22,97 +31,50 @@ from ospr.models.stroke import (
     MIN_STROKE_LINE_WIDTH,
 )
 from ospr.overlay.screen_drawing_overlay_window import MarkingVisibilityState
+from ospr.settings.models import (
+    DEFAULT_TOOLBAR_SCALE_PERCENT,
+    ThemeMode,
+    ToolbarSize,
+)
+from ospr.settings.theme import (
+    ThemePalette,
+    build_drag_handle_stylesheet,
+    build_separator_stylesheet,
+    build_toolbar_button_stylesheet,
+    get_theme_palette,
+)
+from ospr.settings.toolbar_size import (
+    TOOLBAR_SIZE_TO_PERCENT,
+    ToolbarMetrics,
+    clamp_toolbar_scale_percent,
+    compute_clamped_position,
+    compute_initial_toolbar_position,
+    get_toolbar_metrics,
+    resolve_effective_custom_scale_percent,
+    resolve_effective_toolbar_size,
+)
 from ospr.toolbar.tool_context_popup import SectionEraserPopup, ToolContextPopup
 from ospr.tools.drawing_tool import ToolType
 from ospr.tools.fullscreen_crosshair_tool import DEFAULT_CROSSHAIR_OPACITY
 from ospr.tools.section_eraser_tool import DEFAULT_SECTION_ERASER_RADIUS
 
-_TOOLBAR_BUTTON_STYLESHEET: str = """
-QPushButton {
-    background-color: rgba(30, 30, 35, 230);
-    color: #d1d5db;
-    border: 1px solid rgba(255, 255, 255, 30);
-    border-radius: 8px;
-    font-size: 18px;
-    font-weight: bold;
-}
-QPushButton:hover {
-    background-color: rgba(50, 50, 60, 240);
-    border-color: rgba(255, 255, 255, 70);
-}
-QPushButton:checked {
-    background-color: #2563eb;
-    color: #ffffff;
-    border: 1px solid #60a5fa;
-}
-QPushButton:checked:hover {
-    background-color: #1d4ed8;
-    color: #ffffff;
-    border: 1px solid #93c5fd;
-}
-QPushButton#standbyButton:checked {
-    background-color: rgba(71, 85, 105, 235);
-    color: #f8fafc;
-    border: 1px solid #94a3b8;
-}
-QPushButton#standbyButton:checked:hover {
-    background-color: rgba(82, 98, 120, 240);
-    color: #ffffff;
-    border: 1px solid #cbd5e1;
-}
-QPushButton#hideAllButton:checked {
-    background-color: rgba(124, 58, 237, 230);
-    color: #ffffff;
-    border: 1px solid #c4b5fd;
-}
-QPushButton#hideAllButton:checked:hover {
-    background-color: rgba(109, 40, 217, 240);
-    color: #ffffff;
-    border: 1px solid #ddd6fe;
-}
-QPushButton:disabled {
-    background-color: rgba(20, 20, 25, 110);
-    color: rgba(255, 255, 255, 45);
-    border: 1px solid rgba(255, 255, 255, 12);
-}
-"""
-
-_DRAG_HANDLE_STYLESHEET: str = """
-QLabel {
-    background-color: rgba(30, 30, 35, 210);
-    border: 1px solid rgba(255, 255, 255, 25);
-    border-radius: 6px;
-    padding: 0px;
-}
-"""
-
-_TOOLBAR_ICON_SIZE: QSize = QSize(28, 28)
-_DRAG_HANDLE_ICON_SIZE: QSize = QSize(16, 16)
+_INITIAL_SCREEN_MARGIN: int = 12
+_CLAMP_SCREEN_MARGIN: int = 8
+_EFFECTIVE_HEIGHT_MARGIN: int = 16
 
 
-def _load_svg_icon(icon_filename: str) -> QIcon:
-    """Load an SVG asset from ``ospr/assets`` as a ``QIcon``."""
-    resource = files("ospr").joinpath("assets", icon_filename)
-    if not resource.is_file():
-        raise FileNotFoundError(f"Missing toolbar SVG asset: {icon_filename}")
-    with as_file(resource) as svg_path:
-        icon: QIcon = QIcon(str(svg_path))
-    if icon.isNull():
-        raise ValueError(f"Failed to load toolbar SVG icon: {icon_filename}")
-    return icon
-
-
-def _load_svg_pixmap(
+def _load_tinted_svg_pixmap(
     icon_filename: str,
     logical_size: QSize,
     device_pixel_ratio: float,
+    tint_color: QColor | None = None,
 ) -> QPixmap:
-    """Render an SVG asset from ``ospr/assets`` onto a transparent HiDPI ``QPixmap``."""
+    """Render an SVG asset from ``ospr/assets`` onto a tinted HiDPI ``QPixmap``."""
     resource = files("ospr").joinpath("assets", icon_filename)
     if not resource.is_file():
         raise FileNotFoundError(f"Missing toolbar SVG asset: {icon_filename}")
 
-    scale: float = max(1.0, device_pixel_ratio)
+    scale: float = max(1.0, float(device_pixel_ratio))
     pixel_width: int = max(1, round(logical_size.width() * scale))
     pixel_height: int = max(1, round(logical_size.height() * scale))
 
@@ -125,12 +87,33 @@ def _load_svg_pixmap(
             raise ValueError(f"Invalid toolbar SVG asset: {icon_filename}")
         painter: QPainter = QPainter(pixmap)
         try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             renderer.render(painter)
+            if tint_color is not None:
+                painter.setCompositionMode(
+                    QPainter.CompositionMode.CompositionMode_SourceIn
+                )
+                painter.fillRect(pixmap.rect(), tint_color)
         finally:
             painter.end()
 
     pixmap.setDevicePixelRatio(scale)
     return pixmap
+
+
+def _build_svg_icon(
+    icon_filename: str,
+    logical_size: QSize,
+    device_pixel_ratio: float,
+) -> QIcon:
+    """Build a crisp HiDPI ``QIcon`` preserving the original SVG color (``#1E3A5F``)."""
+    pixmap: QPixmap = _load_tinted_svg_pixmap(
+        icon_filename,
+        logical_size,
+        device_pixel_ratio,
+        tint_color=None,
+    )
+    return QIcon(pixmap)
 
 
 class FloatingToolbarWindow(QWidget):
@@ -149,12 +132,24 @@ class FloatingToolbarWindow(QWidget):
     hide_rulers_toggled: Signal = Signal(bool)
     hide_crosshairs_toggled: Signal = Signal(bool)
     settings_requested: Signal = Signal()
+    effective_size_changed: Signal = Signal(object, object)
 
-    def __init__(self, parent_widget: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent_widget: QWidget | None = None,
+        *,
+        theme: ThemeMode = ThemeMode.DARK,
+        toolbar_size: ToolbarSize = ToolbarSize.MEDIUM,
+        custom_toolbar_scale_percent: int = DEFAULT_TOOLBAR_SCALE_PERCENT,
+    ) -> None:
         """Initialize the floating toolbar window.
 
         Args:
             parent_widget: Optional parent widget.
+            theme: Initial UI chrome ``ThemeMode`` (ADR 7).
+            toolbar_size: Initial requested ``ToolbarSize`` preset or ``CUSTOM`` (ADR 8).
+            custom_toolbar_scale_percent: Requested scale percentage in ``[50, 250]``
+                used when ``toolbar_size`` is ``ToolbarSize.CUSTOM``.
         """
         super().__init__(parent_widget)
 
@@ -168,10 +163,81 @@ class FloatingToolbarWindow(QWidget):
 
         self._mouse_drag_start_position: QPoint = QPoint()
         self._tool_buttons: dict[ToolType, QPushButton] = {}
+        self._all_buttons: list[QPushButton] = []
+        self._button_icon_files: dict[QPushButton, str] = {}
+        self._separators: list[QFrame] = []
         self._visibility_state: MarkingVisibilityState = MarkingVisibilityState()
+        self._current_palette: ThemePalette = get_theme_palette(theme)
+        self._current_size: ToolbarSize = toolbar_size
+        self._requested_scale_percent: int = clamp_toolbar_scale_percent(
+            custom_toolbar_scale_percent
+        )
+        self._effective_size: ToolbarSize = toolbar_size
+        self._effective_scale_percent: int = (
+            self._requested_scale_percent
+            if toolbar_size is ToolbarSize.CUSTOM
+            else TOOLBAR_SIZE_TO_PERCENT[toolbar_size]
+        )
+        self._last_dpr: float = max(1.0, float(self.devicePixelRatioF()))
+        self._connected_screens: set[QScreen] = set()
 
         self._initialize_user_interface()
+        self._effective_size, self._effective_scale_percent = (
+            self._resolve_effective_state(
+                self._current_size,
+                self._requested_scale_percent,
+                screen=QApplication.primaryScreen(),
+            )
+        )
+        self._apply_appearance(
+            self._current_palette,
+            self.current_metrics,
+        )
         self._position_toolbar_on_screen()
+        self._connect_screen_signals()
+
+    @property
+    def current_palette(self) -> ThemePalette:
+        """Return the active ``ThemePalette`` applied to the toolbar."""
+        return self._current_palette
+
+    @property
+    def requested_toolbar_size(self) -> ToolbarSize:
+        """Return the user's requested ``ToolbarSize`` preset or ``CUSTOM``."""
+        return self._current_size
+
+    @property
+    def effective_toolbar_size(self) -> ToolbarSize:
+        """Return the active screen-clamped ``ToolbarSize`` preset or ``CUSTOM``."""
+        return self._effective_size
+
+    @property
+    def requested_scale_percent(self) -> int:
+        """Return the requested custom scale percentage (clamped to ``[50, 250]``)."""
+        return self._requested_scale_percent
+
+    @property
+    def effective_scale_percent(self) -> int:
+        """Return the effective rendered toolbar scale percentage after clamping."""
+        return self._effective_scale_percent
+
+    @property
+    def current_metrics(self) -> ToolbarMetrics:
+        """Return the ``ToolbarMetrics`` currently applied to the toolbar."""
+        return get_toolbar_metrics(
+            self._effective_size,
+            self._effective_scale_percent,
+        )
+
+    @property
+    def separators(self) -> tuple[QFrame, ...]:
+        """Return the horizontal separator frames on the toolbar."""
+        return tuple(self._separators)
+
+    @property
+    def all_buttons(self) -> tuple[QPushButton, ...]:
+        """Return all toolbar push buttons in vertical layout order."""
+        return tuple(self._all_buttons)
 
     @property
     def drag_handle(self) -> QLabel:
@@ -273,41 +339,29 @@ class FloatingToolbarWindow(QWidget):
         tooltip_text: str,
         checkable: bool,
     ) -> QPushButton:
-        """Create a uniformly styled toolbar button with an SVG icon."""
+        """Create a toolbar button tracked for unified theme and size updates."""
         button: QPushButton = QPushButton("", self)
-        button.setIcon(_load_svg_icon(icon_filename))
-        button.setIconSize(_TOOLBAR_ICON_SIZE)
         button.setAccessibleName(accessible_name)
         button.setCheckable(checkable)
-        button.setFixedSize(46, 46)
         button.setToolTip(tooltip_text)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        button.setStyleSheet(_TOOLBAR_BUTTON_STYLESHEET)
+        self._all_buttons.append(button)
+        self._button_icon_files[button] = icon_filename
         return button
 
     def _initialize_user_interface(self) -> None:
         """Initialize layout, drag handle, tool toggle buttons, and history action buttons."""
-        layout: QVBoxLayout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
+        self._layout: QVBoxLayout = QVBoxLayout(self)
+        self._layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
 
         self._drag_handle: QLabel = QLabel(self)
-        self._drag_handle.setPixmap(
-            _load_svg_pixmap(
-                "dotsDragHandle.svg",
-                _DRAG_HANDLE_ICON_SIZE,
-                self.devicePixelRatioF(),
-            )
-        )
         self._drag_handle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._drag_handle.setFixedSize(46, 18)
         self._drag_handle.setAccessibleName("Drag Handle")
         self._drag_handle.setToolTip("Drag to move toolbar")
-        self._drag_handle.setStyleSheet(_DRAG_HANDLE_STYLESHEET)
         self._drag_handle.setAttribute(
             Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
         )
-        layout.addWidget(self._drag_handle)
+        self._layout.addWidget(self._drag_handle)
 
         # Dedicated Pointer / Standby (Deselect) button kept outside _tool_buttons
         self._standby_button: QPushButton = self._create_toolbar_button(
@@ -361,14 +415,10 @@ class FloatingToolbarWindow(QWidget):
         # Separator between tool toggles and history/canvas actions
         separator: QFrame = QFrame(self)
         separator.setFrameShape(QFrame.Shape.HLine)
-        separator.setFixedHeight(2)
-        separator.setStyleSheet(
-            "background-color: rgba(255, 255, 255, 30); border: none;"
-        )
 
         # Global non-destructive Hide All Markings eye toggle (kept outside _tool_buttons)
-        self._eye_open_icon: QIcon = _load_svg_icon("eye.svg")
-        self._eye_closed_icon: QIcon = _load_svg_icon("eyeClosed.svg")
+        self._eye_open_icon: QIcon = QIcon()
+        self._eye_closed_icon: QIcon = QIcon()
         self._hide_all_button: QPushButton = self._create_toolbar_button(
             "eye.svg",
             "Hide All Markings",
@@ -376,7 +426,6 @@ class FloatingToolbarWindow(QWidget):
             checkable=True,
         )
         self._hide_all_button.setObjectName("hideAllButton")
-        self._hide_all_button.setIcon(self._eye_open_icon)
 
         # History & canvas action buttons (Undo/Redo strictly button-only; no hotkeys)
         self._undo_button: QPushButton = self._create_toolbar_button(
@@ -401,11 +450,7 @@ class FloatingToolbarWindow(QWidget):
         # Second separator isolating the bottom utility group (ADR 5)
         utility_separator: QFrame = QFrame(self)
         utility_separator.setFrameShape(QFrame.Shape.HLine)
-        utility_separator.setFixedHeight(2)
-        utility_separator.setStyleSheet(
-            "background-color: rgba(255, 255, 255, 30); border: none;"
-        )
-        self._separators: tuple[QFrame, ...] = (separator, utility_separator)
+        self._separators = [separator, utility_separator]
 
         # Settings button (non-checkable; intentionally has no global hotkey)
         self._settings_button: QPushButton = self._create_toolbar_button(
@@ -546,9 +591,321 @@ class FloatingToolbarWindow(QWidget):
             utility_separator,
             self._settings_button,
         ):
-            layout.addWidget(widget)
+            self._layout.addWidget(widget)
 
         self._sync_standby_button()
+
+    def _active_screen(
+        self, *, excluded_screen: QScreen | None = None
+    ) -> QScreen | None:
+        """Resolve the display screen currently hosting the toolbar."""
+        center_screen: QScreen | None = QApplication.screenAt(
+            self.frameGeometry().center()
+        )
+        if center_screen is not None and center_screen is not excluded_screen:
+            return center_screen
+        widget_screen: QScreen | None = self.screen()
+        if widget_screen is not None and widget_screen is not excluded_screen:
+            return widget_screen
+        primary: QScreen | None = QApplication.primaryScreen()
+        if primary is not None and primary is not excluded_screen:
+            return primary
+        for candidate in QApplication.screens():
+            if candidate is not excluded_screen:
+                return candidate
+        return None
+
+    def _available_bounds_for_screen(self, screen: QScreen | None) -> QRect:
+        """Return usable ``availableGeometry()`` for ``screen``, with safe fallback."""
+        if screen is not None:
+            available: QRect = screen.availableGeometry()
+            if not available.isEmpty():
+                return available
+            geometry: QRect = screen.geometry()
+            if not geometry.isEmpty():
+                return geometry
+        return QRect(0, 0, 1920, 1080)
+
+    def _resolve_effective_state(
+        self,
+        requested_size: ToolbarSize,
+        requested_scale_percent: int,
+        *,
+        screen: QScreen | None = None,
+        excluded_screen: QScreen | None = None,
+    ) -> tuple[ToolbarSize, int]:
+        """Compute viewport-clamped ``(effective_size, effective_scale_percent)``."""
+        target_screen: QScreen | None = (
+            screen
+            if screen is not None and screen is not excluded_screen
+            else self._active_screen(excluded_screen=excluded_screen)
+        )
+        bounds: QRect = self._available_bounds_for_screen(target_screen)
+        if requested_size is ToolbarSize.CUSTOM:
+            effective_percent: int = resolve_effective_custom_scale_percent(
+                requested_percent=requested_scale_percent,
+                button_count=len(self._all_buttons),
+                separator_count=len(self._separators),
+                available_height=bounds.height(),
+                available_width=bounds.width(),
+                margin=_EFFECTIVE_HEIGHT_MARGIN,
+            )
+            return ToolbarSize.CUSTOM, effective_percent
+
+        effective_preset: ToolbarSize = resolve_effective_toolbar_size(
+            requested=requested_size,
+            button_count=len(self._all_buttons),
+            separator_count=len(self._separators),
+            available_height=bounds.height(),
+            available_width=bounds.width(),
+            margin=_EFFECTIVE_HEIGHT_MARGIN,
+        )
+        return effective_preset, TOOLBAR_SIZE_TO_PERCENT[effective_preset]
+
+    def _dismiss_open_popups(self) -> None:
+        """Hide any open right-click flyout popups so they never drift off resized buttons."""
+        for popup in self._all_context_popups:
+            if popup.isVisible():
+                popup.hide()
+
+    def _apply_context_popup_themes(self, palette: ThemePalette) -> None:
+        """Forward semantic chrome colors (with per-tool accents) to all 4 flyout popups."""
+        shared_kwargs: dict[str, str] = {
+            "bg_color": palette.popup_bg,
+            "border_color": palette.popup_border,
+            "text_color": palette.popup_text,
+            "muted_text_color": palette.popup_muted_text,
+            "divider_color": palette.popup_divider,
+            "slider_groove_color": palette.popup_slider_groove,
+            "slider_handle_bg": palette.popup_slider_handle_bg,
+            "slider_handle_hover_bg": palette.popup_slider_handle_hover_bg,
+            "checkbox_border_color": palette.popup_checkbox_border,
+            "checkbox_bg_color": palette.popup_checkbox_bg,
+        }
+        self._draw_context_popup.apply_theme(
+            accent_color=palette.popup_draw_accent, **shared_kwargs
+        )
+        self._ruler_context_popup.apply_theme(
+            accent_color=palette.popup_ruler_accent, **shared_kwargs
+        )
+        self._crosshair_context_popup.apply_theme(
+            accent_color=palette.popup_accent, **shared_kwargs
+        )
+        self._section_eraser_context_popup.apply_theme(
+            accent_color=palette.popup_eraser_accent, **shared_kwargs
+        )
+
+    def _apply_appearance(
+        self,
+        palette: ThemePalette,
+        metrics: ToolbarMetrics,
+    ) -> None:
+        """Apply theme colors and logical-pixel size metrics together (ADRs 7 & 8)."""
+        dpr: float = max(1.0, float(self.devicePixelRatioF()))
+        self._last_dpr = dpr
+
+        button_stylesheet: str = build_toolbar_button_stylesheet(palette, metrics)
+        handle_stylesheet: str = build_drag_handle_stylesheet(palette, metrics)
+        separator_stylesheet: str = build_separator_stylesheet(palette)
+
+        icon_logical_size: QSize = QSize(
+            metrics.button_icon_size, metrics.button_icon_size
+        )
+        handle_icon_logical_size: QSize = QSize(
+            metrics.handle_icon_size, metrics.handle_icon_size
+        )
+
+        self._layout.setContentsMargins(
+            metrics.margin,
+            metrics.margin,
+            metrics.margin,
+            metrics.margin,
+        )
+        self._layout.setSpacing(metrics.spacing)
+
+        self._drag_handle.setFixedSize(metrics.button_size, metrics.handle_height)
+        self._drag_handle.setPixmap(
+            _load_tinted_svg_pixmap(
+                "dotsDragHandle.svg",
+                handle_icon_logical_size,
+                dpr,
+                tint_color=None,
+            )
+        )
+        self._drag_handle.setStyleSheet(handle_stylesheet)
+
+        for sep in self._separators:
+            sep.setFixedHeight(metrics.separator_height)
+            sep.setStyleSheet(separator_stylesheet)
+
+        self._eye_open_icon = _build_svg_icon("eye.svg", icon_logical_size, dpr)
+        self._eye_closed_icon = _build_svg_icon("eyeClosed.svg", icon_logical_size, dpr)
+
+        for button in self._all_buttons:
+            button.setFixedSize(metrics.button_size, metrics.button_size)
+            button.setIconSize(icon_logical_size)
+            button.setStyleSheet(button_stylesheet)
+            if button is self._hide_all_button:
+                continue
+            button.setIcon(
+                _build_svg_icon(
+                    self._button_icon_files[button],
+                    icon_logical_size,
+                    dpr,
+                )
+            )
+
+        self._sync_hide_all_button_appearance(self._visibility_state.hide_all)
+        self._apply_context_popup_themes(palette)
+
+        self._layout.activate()
+        self.adjustSize()
+        hint: QSize = self.sizeHint()
+        if hint.isValid():
+            self.resize(hint)
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        """Apply a new ``ThemePalette`` live without altering toolbar size metrics."""
+        self._current_palette = palette
+        self._apply_appearance(self._current_palette, self.current_metrics)
+
+    def apply_size(
+        self,
+        size: ToolbarSize,
+        custom_scale_percent: int | None = None,
+    ) -> None:
+        """Apply a requested preset or custom scale live with viewport clamping."""
+        previous_requested: ToolbarSize = self._current_size
+        previous_requested_percent: int = self._requested_scale_percent
+        previous_effective: ToolbarSize = self._effective_size
+        previous_effective_percent: int = self._effective_scale_percent
+        previous_rect: QRect = self.frameGeometry()
+
+        self._current_size = size
+        if custom_scale_percent is not None:
+            self._requested_scale_percent = clamp_toolbar_scale_percent(
+                custom_scale_percent
+            )
+        target_screen: QScreen | None = self._active_screen()
+        new_effective, new_effective_percent = self._resolve_effective_state(
+            self._current_size,
+            self._requested_scale_percent,
+            screen=target_screen,
+        )
+        metrics_changed: bool = (
+            new_effective is not previous_effective
+            or new_effective_percent != previous_effective_percent
+        )
+        self._effective_size = new_effective
+        self._effective_scale_percent = new_effective_percent
+
+        if metrics_changed:
+            self._dismiss_open_popups()
+
+        self._apply_appearance(self._current_palette, self.current_metrics)
+
+        bounds: QRect = self._available_bounds_for_screen(target_screen)
+        clamped_pos: QPoint = compute_clamped_position(
+            current_rect=previous_rect,
+            new_size=self.size(),
+            available_bounds=bounds,
+            margin=_CLAMP_SCREEN_MARGIN,
+        )
+        if clamped_pos != self.pos():
+            self.move(clamped_pos)
+
+        if (
+            self._current_size is not previous_requested
+            or self._requested_scale_percent != previous_requested_percent
+            or self._effective_size is not previous_effective
+            or self._effective_scale_percent != previous_effective_percent
+        ):
+            self.effective_size_changed.emit(self._current_size, self._effective_size)
+
+    def _reclamp_to_screen(
+        self,
+        *,
+        excluded_screen: QScreen | None = None,
+    ) -> None:
+        """Re-evaluate effective size, HiDPI icon DPR, and screen clamping."""
+        target_screen: QScreen | None = self._active_screen(
+            excluded_screen=excluded_screen
+        )
+        previous_effective: ToolbarSize = self._effective_size
+        previous_effective_percent: int = self._effective_scale_percent
+        previous_rect: QRect = self.frameGeometry()
+
+        new_effective, new_effective_percent = self._resolve_effective_state(
+            self._current_size,
+            self._requested_scale_percent,
+            screen=target_screen,
+            excluded_screen=excluded_screen,
+        )
+        metrics_changed: bool = (
+            new_effective is not previous_effective
+            or new_effective_percent != previous_effective_percent
+        )
+        new_dpr: float = max(1.0, float(self.devicePixelRatioF()))
+        if metrics_changed or new_dpr != self._last_dpr:
+            if metrics_changed:
+                self._dismiss_open_popups()
+            self._effective_size = new_effective
+            self._effective_scale_percent = new_effective_percent
+            self._apply_appearance(self._current_palette, self.current_metrics)
+
+        bounds: QRect = self._available_bounds_for_screen(target_screen)
+        clamped_pos: QPoint = compute_clamped_position(
+            current_rect=previous_rect,
+            new_size=self.size(),
+            available_bounds=bounds,
+            margin=_CLAMP_SCREEN_MARGIN,
+        )
+        if clamped_pos != self.pos():
+            self._dismiss_open_popups()
+            self.move(clamped_pos)
+
+        if metrics_changed:
+            self.effective_size_changed.emit(self._current_size, self._effective_size)
+
+    def _connect_screen_signals(self) -> None:
+        """Keep effective size and position clamped when monitors change topology."""
+        qt_app = QApplication.instance()
+        if not isinstance(qt_app, QApplication):
+            return
+        qt_app.screenAdded.connect(
+            self._on_screen_added, Qt.ConnectionType.UniqueConnection
+        )
+        qt_app.screenRemoved.connect(
+            self._on_screen_removed, Qt.ConnectionType.UniqueConnection
+        )
+        for screen in qt_app.screens():
+            self._connect_single_screen(screen)
+
+    def _connect_single_screen(self, screen: QScreen) -> None:
+        """Attach geometry listeners to a single display screen once."""
+        if screen in self._connected_screens:
+            return
+        self._connected_screens.add(screen)
+        screen.geometryChanged.connect(
+            self._on_screen_geometry_changed, Qt.ConnectionType.UniqueConnection
+        )
+        screen.availableGeometryChanged.connect(
+            self._on_screen_geometry_changed, Qt.ConnectionType.UniqueConnection
+        )
+
+    def _on_screen_added(self, screen: QScreen) -> None:
+        """Watch newly connected displays for future resolution/taskbar changes."""
+        self._connect_single_screen(screen)
+        self._reclamp_to_screen()
+
+    def _on_screen_removed(self, screen: QScreen) -> None:
+        """Re-clamp onto a remaining display when a monitor is unplugged."""
+        self._connected_screens.discard(screen)
+        self._reclamp_to_screen(excluded_screen=screen)
+
+    def _on_screen_geometry_changed(self, _geometry: QRect) -> None:
+        """Re-clamp effective size and position when display bounds or taskbar change."""
+        self._reclamp_to_screen()
 
     def _sync_standby_button(self) -> None:
         """Keep standby_button checked whenever no interactive tool is active."""
@@ -684,18 +1041,16 @@ class FloatingToolbarWindow(QWidget):
         self._redo_button.setEnabled(can_redo)
 
     def _position_toolbar_on_screen(self) -> None:
-        """Position the toolbar along the right edge of the primary display screen."""
-        primary_screen: QScreen | None = QApplication.primaryScreen()
-        if primary_screen is not None:
-            screen_geometry: QRect = primary_screen.geometry()
-            toolbar_height: int = max(480, self.sizeHint().height())
-            target_horizontal_coordinate: int = screen_geometry.right() - 70
-            target_vertical_coordinate: int = (
-                screen_geometry.top()
-                + (screen_geometry.height() // 2)
-                - (toolbar_height // 2)
-            )
-            self.move(target_horizontal_coordinate, target_vertical_coordinate)
+        """Position the toolbar along the right edge of the primary available area."""
+        bounds: QRect = self._available_bounds_for_screen(QApplication.primaryScreen())
+        hint: QSize = self.sizeHint()
+        toolbar_size: QSize = hint if hint.isValid() else self.size()
+        target_pos: QPoint = compute_initial_toolbar_position(
+            toolbar_size=toolbar_size,
+            available_bounds=bounds,
+            margin=_INITIAL_SCREEN_MARGIN,
+        )
+        self.move(target_pos)
 
     def mousePressEvent(self, mouse_event: QMouseEvent) -> None:
         """Handle mouse press events to initialize window dragging.
@@ -736,11 +1091,12 @@ class FloatingToolbarWindow(QWidget):
         super().closeEvent(event)
 
     def mouseReleaseEvent(self, mouse_event: QMouseEvent) -> None:
-        """Finalize window dragging when the left mouse button is released.
+        """Finalize window dragging and re-clamp to the destination display screen.
 
         Args:
             mouse_event: The Qt mouse event.
         """
         if mouse_event.button() == Qt.MouseButton.LeftButton:
             self._mouse_drag_start_position = QPoint()
+            self._reclamp_to_screen()
             mouse_event.accept()

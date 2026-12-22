@@ -18,7 +18,8 @@ OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and 
 - **Whole-Stroke Eraser (`Eraser`)**: Click or drag to sweep away any visible stroke—including committed crosshairs on the active display—with segment interpolation.
 - **Partial-Stroke Section Eraser (`Section Eraser`)**: Drag a swept capsule across any visible stroke to split and erase only the portion inside the radius (materializing crosshairs into bounded segments as needed), committing each drag as a single undoable action. Resize the radius (`2 px`–`200 px`, default `12 px`) via the right-click slider flyout, mouse wheel scroll (without `Ctrl`), or `Alt + Right-Click` drag (outward enlarges, inward shrinks).
 - **Command-Pattern Undo / Redo**: Reversible history for drawing, batch erasing, and Clear All.
-- **Modeless Settings, Keybinds Reference & Offline About (`Settings`)**: Click the bottom **Settings** gear button to open a single-instance modeless `SettingsDialog` (automatically transitioning the overlay to click-through Standby and hiding when an interactive tool activates). Includes atomic per-user JSON persistence (`settings.json`, zero Windows Registry / `QSettings`), a complete read-only **Keybinds** reference, and a strictly offline **About** tab with OSPR's Home Page (`https://ospr-web.vercel.app/`), bundled GPLv3 `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, platform deployment notes, and a plain-language **Privacy & PIPA** disclosure.
+- **Dark / Light Mode & Configurable Toolbar Size (`Settings → General`)**: Switch live between WCAG-AA **Dark** (default) and **Light** UI chrome across the floating toolbar backgrounds/borders, right-click flyout popups, Ruler/Crosshair HUD pills, and Settings/About dialogs (preserving the original `#1E3A5F` blue toolbar SVG icons, annotation ink colors, and overlay hit-testing). Scale the floating toolbar across four crisp integer-aligned presets—**Small (`0.75×`)**, **Medium (`1.0×`, default)**, **Large (`1.25×`)**, and **Extra Large (`1.5×`)**—or dial any **Custom (`50%`–`250%`)** scale live with the horizontal slider, backed by automatic height/width clamping so every button stays reachable on screen.
+- **Modeless Settings, Keybinds Reference & Offline About (`Settings`)**: Click the bottom **Settings** gear button to open a single-instance modeless `SettingsDialog` (automatically transitioning the overlay to click-through Standby and hiding when an interactive tool activates). Includes atomic per-user JSON persistence (`settings.json`, zero Windows Registry / `QSettings`), live **Theme** and **Toolbar Size** controls, a complete read-only **Keybinds** reference, and a strictly offline **About** tab with OSPR's Home Page (`https://ospr-web.vercel.app/`), bundled GPLv3 `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, platform deployment notes, and a plain-language **Privacy & PIPA** disclosure.
 
 ## Installation
 
@@ -202,9 +203,9 @@ Both **Draw** (`F1`, freehand curves and `Shift`-snapped straight lines) and **R
 Click the bottom **Settings** gear button on the floating toolbar (below the second horizontal separator) to open OSPR's single-instance, modeless **Settings** dialog. Opening Settings automatically returns the overlay to click-through **Standby** mode so pointer input is never blocked; activating any interactive drawing tool (via the toolbar or `F1`/`F2`/`F4`) automatically hides Settings, while visibility hotkeys (`F5`–`F8`) keep it open.
 
 - **Local JSON persistence (`settings.json`):** Preferences are stored strictly as bounded UTF-8 JSON (`≤ 256 KiB`, written atomically via same-directory temp file + `Path.replace()`) inside Qt's standard per-user configuration directory (`<config_root>/OSPR/`, e.g., `%LOCALAPPDATA%\OSPR` on Windows, `~/Library/Application Support/OSPR` on macOS, `~/.config/OSPR` on Linux). The folder is created lazily only when a preference is saved, and OSPR never uses `QSettings` or the Windows Registry (`winreg`).
-- **Instant-apply & Reset to Defaults:** Changes take effect immediately without restarting OSPR and never mutate `UndoRedoHistory`. Clicking **Reset to Defaults** restores default preferences in `settings.json` while preserving canvas annotations and saved preset slots.
+- **Instant-apply & Reset to Defaults:** Changes take effect immediately without restarting OSPR and never mutate `UndoRedoHistory`. Clicking **Reset to Defaults** restores default preferences (`Dark` theme and `Medium` toolbar size) in `settings.json` while preserving canvas annotations and saved preset slots.
 
-![OSPR Settings dialog open on the General tab showing Appearance preferences, local settings.json path, Reset to Defaults button, and compact version/Close footer](docs/images/guide/11-settings-general.png)
+![OSPR Settings dialog open on the General tab showing live Dark and Light theme toggle, 4-step Toolbar Size selector, local settings.json path, Reset to Defaults button, and compact version/Close footer](docs/images/guide/11-settings-general.png)
 
 ### 12. In-App Keybinds Reference
 
@@ -224,6 +225,37 @@ Open **Settings → About** for a strictly offline native Qt summary (zero `QWeb
 ![OSPR Settings About tab on the License sub-tab showing the high-contrast 64x64 logo, Home Page link, Corresponding Source link, GPLv3 Appropriate Legal Notices, and bundled LICENSE.txt](docs/images/guide/13-settings-about-license.png)
 
 ![OSPR Settings About tab on the Privacy and PIPA sub-tab showing the local configuration folder, Copy Path button, and offline PIPA privacy disclosure](docs/images/guide/14-settings-about-privacy.png)
+
+### 14. Dark / Light Mode Toggle (ADR 7)
+
+Switch between **Dark** (default) and **Light** UI chrome live from **Settings → General → Theme**. Colors are authored in a centralized WCAG-AA `ThemePalette` (`ospr/settings/theme.py`) and applied strictly to OSPR UI chrome—never globally via `QApplication.setStyleSheet()`—so annotation ink colors (`Draw`, `Straight Line`, `Ruler`, `Crosshair`), passive guides, eraser rings, and the overlay's `QColor(0, 0, 0, 1)` click-capture fill stay completely invariant.
+
+- **Original blue toolbar icons preserved:** All 13 toolbar and drag-handle SVGs (including `eye.svg`, `eyeClosed.svg`, `dotsDragHandle.svg`, and `settings.svg`) keep their original `#1E3A5F` blue artwork while button, handle, and separator backgrounds/borders switch between Dark and Light mode.
+- **Frameless Light-mode visibility:** Light mode pairs a soft translucent slate-white surface with crisp dark-slate borders so the floating toolbar, right-click flyout popups, and Ruler/Crosshair HUD pills remain sharply visible even over pure-white windows.
+- **About tab contrast:** `OSPR LOGO.svg` re-tints from high-contrast `#93c5fd` in Dark mode to brand navy `#1b365d` in Light mode, and rich-text links shift to `#1d4ed8` in Light mode for WCAG AA readability.
+
+![Side-by-side comparison of OSPR Dark mode over a dark grid and Light mode over a pure-white backdrop showing original blue SVG icons, crisp Light-mode borders, Draw/Crosshair/Section Eraser flyout popups, and Ruler/Crosshair HUD pills](docs/images/guide/15-dark-vs-light-mode-chrome.png)
+
+![Side-by-side Light-mode Settings dialog showing the General tab with live Theme/Size controls and automatic screen-height step-down notice alongside the About License sub-tab with dark-navy logo and WCAG-contrast links](docs/images/guide/16-settings-light-and-about-themes.png)
+
+### 15. Configurable Toolbar Size & Responsive Clamping (ADR 8)
+
+Adjust the floating toolbar live from **Settings → General → Toolbar Size** across four integer-aligned logical-pixel presets—or choose **Custom** and drag the **`50%`–`250%` Custom Scale slider** (`1%` steps, `PageUp`/`PageDown` `5%` steps)—without touching `QT_SCALE_FACTOR`, overlay geometry, `RulerTool` physical-pixel math, eraser radii, or `SettingsDialog` DPI scaling:
+
+| Preset / Range | Scale | Button / Icon | Drag Handle | Margin / Spacing / Separator | 11-Button Size |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Custom Min** | `50%` (`0.50×`) | `24×24` / `14 px` | `24×12` | `4` / `3` / `1 px` | `32×325 px` |
+| **Small** | `75%` (`0.75×`) | `34×34` / `20 px` | `34×14` | `6` / `4` / `1 px` | `46×454 px` |
+| **Medium** *(default)* | `100%` (`1.00×`) | `46×46` / `28 px` | `46×18` | `8` / `6` / `2 px` | `62×622 px` |
+| **Large** | `125%` (`1.25×`) | `58×58` / `34 px` | `58×22` | `10` / `8` / `2 px` | `78×788 px` |
+| **Extra Large** | `150%` (`1.50×`) | `68×68` / `40 px` | `68×26` | `12` / `9` / `2 px` | `92×919 px` |
+| **Custom Max** | `250%` (`2.50×`) | `115×115` / `70 px` | `115×45` | `20` / `15` / `4 px` | `155×1553 px` |
+
+- **Edge-case guardrails:** The **`50%` floor** preserves a `24×24 px` minimum clickable target (WCAG 2.2 SC 2.5.8), keeps the drag handle `>= 12 px` tall, and prevents icon clipping inside buttons or handles. The **`250%` ceiling** renders crisp vector SVGs at up to `115×115 px` on large/4K monitors while smooth `1%` viewport height/width clamping keeps every button—including **Settings**—reachable on shorter displays without overwriting your saved preference.
+- **Unified theme + size composition:** Switching themes never resets button dimensions or border radii, and resizing never overwrites theme colors. Open right-click flyout popups dismiss cleanly on resize so they never drift off misaligned buttons.
+- **Viewport-aware placement & automatic step-down:** Initial placement uses `QScreen.availableGeometry()` (respecting taskbars and docks). Growing a right-docked toolbar expands **leftward** instead of clipping off-screen, dragging across monitors re-clamps on release, and unplugging or shrinking a display automatically clamps the *effective* size (stepping presets down to **Small** or custom percentages smoothly down to **50%**) while keeping your *requested* setting saved in `settings.json`—displaying an inline notice in Settings until you return to a taller screen.
+
+![OSPR Floating Toolbar rendered side-by-side from Custom 50% (32x325) through Small, Medium, Large, Extra Large, and Custom 200% (124x1244) logical pixel sizes with crisp scaled original blue SVG icons](docs/images/guide/17-toolbar-size-presets.png)
 
 ## Platform Caveats
 
