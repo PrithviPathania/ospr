@@ -2781,6 +2781,59 @@ class TestSettingsDialogAndAboutIntegration(OsprTestCase):
         self.assertFalse(memory_about.copy_path_button.isEnabled())
         self.assertIn("memory-only", memory_about.config_path_edit.text().lower())
 
+    def test_closing_settings_dialog_does_not_quit_application(self) -> None:
+        app, _, _ = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        overlay.show()
+        toolbar.show()
+        self.qt_app.processEvents()
+
+        last_window_closed_events: list[bool] = []
+
+        def on_last_window_closed() -> None:
+            last_window_closed_events.append(True)
+
+        self.qt_app.lastWindowClosed.connect(on_last_window_closed)
+        self.addCleanup(
+            lambda: self.qt_app.lastWindowClosed.disconnect(on_last_window_closed)
+        )
+
+        # Ensure quitOnLastWindowClosed stays enabled in this test so we actually
+        # exercise Qt's window-close termination path.
+        self.assertTrue(self.qt_app.quitOnLastWindowClosed())
+
+        # Every dismissal path must hide/close only SettingsDialog without
+        # triggering lastWindowClosed, and reopening must reuse the same instance.
+        close_actions = (
+            lambda d: d.close_button.click(),
+            lambda d: d.close(),
+            lambda d: d.reject(),
+            lambda d: d.keyPressEvent(
+                QKeyEvent(
+                    QEvent.Type.KeyPress,
+                    Qt.Key.Key_Escape,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            ),
+        )
+        first_dialog: SettingsDialog | None = None
+        for action in close_actions:
+            dialog = app.open_settings_dialog()
+            self.qt_app.processEvents()
+            if first_dialog is None:
+                first_dialog = dialog
+            self.assertIs(dialog, first_dialog)
+            self.assertFalse(dialog.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose))
+            self.assertTrue(dialog.isVisible())
+
+            action(dialog)
+            self.qt_app.processEvents()
+            self.assertFalse(dialog.isVisible())
+            self.assertEqual(last_window_closed_events, [])
+            self.assertTrue(toolbar.isVisible())
+            self.assertTrue(overlay.isVisible())
+
 
 if __name__ == "__main__":
     unittest.main()

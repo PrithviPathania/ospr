@@ -287,6 +287,10 @@ class SettingsDialog(QDialog):
         self.setObjectName("osprSettingsDialog")
         self.setWindowTitle("OSPR Settings")
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
+        # Overlay and toolbar use Qt.WindowType.Tool (excluded from Qt's
+        # quitOnLastWindowClosed count), so closing this Dialog would otherwise
+        # emit lastWindowClosed and terminate the entire OSPR process.
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setModal(False)
         self.setMinimumSize(640, 520)
         self.resize(680, 560)
