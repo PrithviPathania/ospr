@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import Shiboken
 
 from ospr.settings.about_info import (
     APP_DESCRIPTION,
@@ -42,6 +43,9 @@ _LOGO_LOGICAL_SIZE: QSize = QSize(64, 64)
 _DARK_LOGO_TINT: QColor = QColor("#93c5fd")
 _LIGHT_LOGO_TINT: QColor = QColor("#1b365d")
 _COPY_FEEDBACK_MS: int = 1800
+_ALLOWED_EXTERNAL_URLS: frozenset[str] = frozenset(
+    {HOME_PAGE_URL, SOURCE_REPOSITORY_URL}
+)
 
 
 def render_tinted_logo_pixmap(
@@ -104,6 +108,7 @@ class AboutTab(QWidget):
         super().__init__(parent)
         self._config_dir: Path | None = config_dir
         self._runtime_summary: str = format_runtime_summary()
+        self._feedback_timers: dict[QPushButton, QTimer] = {}
 
         root_layout: QVBoxLayout = QVBoxLayout(self)
         root_layout.setContentsMargins(12, 12, 12, 12)
@@ -192,9 +197,11 @@ class AboutTab(QWidget):
 
     @staticmethod
     def _open_external_url(url_text: str) -> None:
-        """Open an explicit user-activated https URL via the OS default browser."""
+        """Open an allowlisted, user-activated HTTPS URL via the OS default browser."""
+        if url_text not in _ALLOWED_EXTERNAL_URLS:
+            return
         parsed: QUrl = QUrl(url_text)
-        if parsed.isValid() and parsed.scheme() in ("https", "http"):
+        if parsed.isValid() and parsed.scheme() == "https":
             QDesktopServices.openUrl(parsed)
 
     @staticmethod
@@ -439,8 +446,14 @@ class AboutTab(QWidget):
             "Copy Path" if button is self._copy_path_button else "Copy Build Info"
         )
         button.setText(feedback)
-        QTimer.singleShot(
-            _COPY_FEEDBACK_MS,
-            button,
-            lambda: button.setText(original_text),
-        )
+        timer: QTimer | None = self._feedback_timers.get(button)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(
+                lambda btn=button, label=original_text: (
+                    btn.setText(label) if Shiboken.isValid(btn) else None
+                )
+            )
+            self._feedback_timers[button] = timer
+        timer.start(_COPY_FEEDBACK_MS)

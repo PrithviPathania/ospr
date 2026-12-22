@@ -914,7 +914,7 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
 class TestFloatingToolbarSvgIcons(OsprTestCase):
     """Tests for SVG toolbar icons, transparency, sizing, accessibility, and dragging."""
 
-    def test_all_twelve_svg_assets_resolve_and_render_transparently(self) -> None:
+    def test_all_thirteen_svg_assets_resolve_and_render_transparently(self) -> None:
         expected_svgs: tuple[str, ...] = (
             "dotsDragHandle.svg",
             "pointer.svg",
@@ -928,6 +928,7 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
             "undo.svg",
             "redo.svg",
             "clear.svg",
+            "settings.svg",
         )
         assets_dir = files("ospr").joinpath("assets")
         rendered_by_name: dict[str, QImage] = {}
@@ -982,7 +983,7 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
         handle_image = handle_pixmap.toImage()
         self.assertEqual(handle_image.pixelColor(0, 0).alpha(), 0)
 
-        # All 10 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
+        # All 11 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
         expected_buttons = (
             (toolbar.standby_button, "Pointer / Standby", "Standby"),
             (toolbar.draw_button, "Draw", "F1"),
@@ -994,6 +995,7 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
             (toolbar.undo_button, "Undo", "Undo"),
             (toolbar.redo_button, "Redo", "Redo"),
             (toolbar.clear_all_button, "Clear All", "F3"),
+            (toolbar.settings_button, "Settings", "Settings"),
         )
         for button, accessible_name, tooltip_fragment in expected_buttons:
             self.assertEqual(button.text(), "")
@@ -2741,6 +2743,10 @@ class TestSettingsDialogAndAboutIntegration(OsprTestCase):
         ) as mock_open_url:
             about_tab.home_page_label.linkActivated.emit(HOME_PAGE_URL)
             mock_open_url.assert_called_once_with(QUrl(HOME_PAGE_URL))
+            mock_open_url.reset_mock()
+            # Non-allowlisted URLs are ignored by _open_external_url
+            about_tab.home_page_label.linkActivated.emit("https://example.invalid/")
+            mock_open_url.assert_not_called()
 
         # Verify all 4 About sub-tabs and their contents
         self.assertEqual(about_tab.sub_tabs.count(), 4)

@@ -484,7 +484,7 @@ class SettingsDialog(QDialog):
         self._reset_defaults_button.setObjectName("dangerButton")
         self._reset_defaults_button.setAccessibleName("Reset to Defaults")
         self._reset_defaults_button.setToolTip(
-            "Restore default application preferences without deleting saved presets"
+            "Restore default application preferences in settings.json"
         )
         self._reset_defaults_button.clicked.connect(self._on_reset_defaults_clicked)
 
@@ -499,7 +499,7 @@ class SettingsDialog(QDialog):
 
         reset_hint: QLabel = QLabel(
             "Restores preferences in settings.json to defaults. Canvas strokes, "
-            "Undo/Redo history, and saved preset slots are preserved.",
+            "Undo/Redo history, and any other files in the config folder are preserved.",
             storage_card,
         )
         reset_hint.setObjectName("mutedLabel")

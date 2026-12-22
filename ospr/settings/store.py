@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -115,7 +116,10 @@ class SettingsStore:
         except OSError:
             return AppSettings()
 
-        if stat_result.st_size > MAX_SETTINGS_FILE_BYTES:
+        if (
+            not stat.S_ISREG(stat_result.st_mode)
+            or stat_result.st_size > MAX_SETTINGS_FILE_BYTES
+        ):
             return AppSettings()
 
         try:
