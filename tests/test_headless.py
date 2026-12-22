@@ -1343,6 +1343,53 @@ class TestPartialStrokeSectionEraserHeadless:
         assert miss_mon2.modified is False
         assert miss_mon2.fragments == (crosshair,)
 
+        # Regression (ADR 14): click just outside right + base_radius (399 + 12 = 411 -> 413)
+        # must still reject a wide 3600px crosshair despite capsule AABB margin
+        wide_mon1 = FullscreenCrosshairStroke(
+            center_point=QPoint(350, 150),
+            line_width=3600,
+            screen_bounds=mon1,
+        )
+        miss_edge = subtract_capsule_from_stroke(
+            wide_mon1, QPoint(413, 150), QPoint(413, 150), 12.0
+        )
+        assert miss_edge.modified is False
+        assert miss_edge.fragments == (wide_mon1,)
+
+        # Materializing/erasing wide crosshair keeps dirty_rect strictly inside Monitor 1
+        hit_wide = subtract_capsule_from_stroke(
+            FullscreenCrosshairStroke(
+                center_point=QPoint(350, 150),
+                line_width=50,
+                screen_bounds=mon1,
+            ),
+            QPoint(390, 150),
+            QPoint(390, 150),
+            12.0,
+        )
+        assert hit_wide.modified is True
+        assert mon1.contains(hit_wide.dirty_rect)
+
+        # Slicing a wide CrosshairSegmentStroke also keeps dirty_rect strictly inside Monitor 1
+        wide_seg = CrosshairSegmentStroke(
+            QPoint(0, 150), QPoint(399, 150), line_width=50, screen_bounds=mon1
+        )
+        hit_seg = subtract_capsule_from_stroke(
+            wide_seg, QPoint(390, 150), QPoint(390, 150), 12.0
+        )
+        assert hit_seg.modified is True
+        assert mon1.contains(hit_seg.dirty_rect)
+
+        # Negative or non-finite capsule radius is rejected explicitly
+        with pytest.raises(ValueError, match="non-negative"):
+            subtract_capsule_from_segment(
+                QPoint(0, 0), QPoint(10, 0), QPoint(5, 0), QPoint(5, 0), -2.0
+            )
+        with pytest.raises(ValueError, match="finite"):
+            subtract_capsule_from_stroke(
+                wide_seg, QPoint(5, 150), QPoint(5, 150), float("nan")
+            )
+
         # Empty click inside Monitor 1 away from both arms must NOT materialize
         miss_empty = subtract_capsule_from_stroke(
             crosshair, QPoint(50, 50), QPoint(50, 50), 12.0

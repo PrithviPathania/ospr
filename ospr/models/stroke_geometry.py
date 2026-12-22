@@ -274,6 +274,8 @@ def subtract_capsule_from_segment(
         sub-segments with integer ``QPoint`` endpoints strictly outside the capsule and
         length at least ``1.0 px``.
     """
+    if not math.isfinite(radius) or radius < 0.0:
+        raise ValueError("Capsule radius must be finite and non-negative.")
     removed: tuple[float, float] | None = _segment_capsule_removed_interval(
         float(start.x()),
         float(start.y()),
@@ -333,12 +335,32 @@ def _extra_crosshair_half_width(line_width: int) -> float:
 
 def _bounds_within_base_radius(
     screen_bounds: QRect | None,
-    cap_aabb: QRect,
+    cap_start: QPoint,
+    cap_end: QPoint,
+    radius: float,
 ) -> bool:
-    """Return True if ``cap_aabb`` (expanded by base radius) intersects ``screen_bounds``."""
+    """Return True if capsule spine ``cap_start..cap_end`` lies within ``screen_bounds ± radius``.
+
+    Uses exact inclusive bounds (``left..left+width-1``, ``top..top+height-1``) and
+    base ``radius`` (never ``effective_radius``) to match ``FullscreenCrosshairStroke.hit_test``
+    strictly per ADR 14.
+    """
     if screen_bounds is None:
         return True
-    return screen_bounds.intersects(cap_aabb)
+    bounds_left: float = float(screen_bounds.left())
+    bounds_right: float = float(screen_bounds.left() + screen_bounds.width() - 1)
+    bounds_top: float = float(screen_bounds.top())
+    bounds_bottom: float = float(screen_bounds.top() + screen_bounds.height() - 1)
+    cap_min_x: float = float(min(cap_start.x(), cap_end.x()))
+    cap_max_x: float = float(max(cap_start.x(), cap_end.x()))
+    cap_min_y: float = float(min(cap_start.y(), cap_end.y()))
+    cap_max_y: float = float(max(cap_start.y(), cap_end.y()))
+    return not (
+        cap_max_x < bounds_left - radius
+        or cap_min_x > bounds_right + radius
+        or cap_max_y < bounds_top - radius
+        or cap_min_y > bounds_bottom + radius
+    )
 
 
 def _crosshair_strip_padding(line_width: int) -> int:
@@ -461,12 +483,11 @@ def _split_fullscreen_crosshair(
     cap_start: QPoint,
     cap_end: QPoint,
     radius: float,
-    cap_aabb: QRect,
     *,
     canvas_bounds: QRect | None,
 ) -> StrokeSplitResult:
     """Materialize a ``FullscreenCrosshairStroke`` into ``CrosshairSegmentStroke``s on hit."""
-    if not _bounds_within_base_radius(stroke.screen_bounds, cap_aabb):
+    if not _bounds_within_base_radius(stroke.screen_bounds, cap_start, cap_end, radius):
         return StrokeSplitResult(
             fragments=(stroke,), modified=False, dirty_rect=QRect()
         )
@@ -545,10 +566,15 @@ def _split_fullscreen_crosshair(
                     )
                 )
 
+    dirty_rect: QRect = (
+        effective_aabb.intersected(stroke.screen_bounds)
+        if stroke.screen_bounds is not None
+        else effective_aabb
+    )
     return StrokeSplitResult(
         fragments=tuple(fragments),
         modified=True,
-        dirty_rect=effective_aabb,
+        dirty_rect=dirty_rect,
         materialized_crosshair=stroke,
     )
 
@@ -566,6 +592,8 @@ def subtract_capsule_from_stroke(
     Returns untouched ``StrokeSplitResult(fragments=(stroke,), modified=False, ...)``
     when the stroke is not intersected.
     """
+    if not math.isfinite(radius) or radius < 0.0:
+        raise ValueError("Capsule radius must be finite and non-negative.")
     cap_aabb: QRect = _capsule_aabb(cap_start, cap_end, radius)
 
     if isinstance(stroke, StraightLineStroke):
@@ -622,7 +650,9 @@ def subtract_capsule_from_stroke(
         )
 
     if isinstance(stroke, CrosshairSegmentStroke):
-        if not _bounds_within_base_radius(stroke.screen_bounds, cap_aabb):
+        if not _bounds_within_base_radius(
+            stroke.screen_bounds, cap_start, cap_end, radius
+        ):
             return StrokeSplitResult(
                 fragments=(stroke,), modified=False, dirty_rect=QRect()
             )
@@ -649,7 +679,7 @@ def subtract_capsule_from_stroke(
             stroke.start_point,
             stroke.end_point,
             _crosshair_strip_padding(stroke.line_width),
-        )
+        ).united(effective_aabb)
         if stroke.screen_bounds is not None:
             dirty = dirty.intersected(stroke.screen_bounds)
         return StrokeSplitResult(
@@ -663,7 +693,7 @@ def subtract_capsule_from_stroke(
                 for s, e in kept
             ),
             modified=True,
-            dirty_rect=dirty.united(effective_aabb),
+            dirty_rect=dirty,
         )
 
     if isinstance(stroke, FreehandStroke):
@@ -675,7 +705,6 @@ def subtract_capsule_from_stroke(
             cap_start,
             cap_end,
             radius,
-            cap_aabb,
             canvas_bounds=canvas_bounds,
         )
 
