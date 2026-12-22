@@ -18,6 +18,7 @@ This directory contains Architecture Decision Records proposing upcoming feature
 | [ADR 12](0012-crosshair-opacity-slider-menu.md) | Crosshair opacity slider via right-click flyout menu | Implemented |
 | [ADR 13](0013-marking-visibility-toggles-and-hotkeys.md) | Non-destructive marking visibility toggles, right-click menus, eye toolbar button, and hotkeys | Implemented |
 | [ADR 14](0014-single-screen-crosshair-bounds.md) | Confine crosshairs strictly to the clicked display monitor | Implemented |
+| [ADR 15](0015-ospr-lite-firefox-extension.md) | Architecture and standalone spin-off for `ospr-lite` Firefox extension | Proposed |
 
 ## Shared Cross-ADR Building Blocks
 
@@ -28,3 +29,4 @@ This directory contains Architecture Decision Records proposing upcoming feature
 - **Release & surfacing contract:** [ADR 10](0010-cd-and-deployment.md) builds and verifies the bundled legal assets ([ADR 6](0006-about-license-deployment-and-pipa.md)) and build-time `ospr/_build_info.py` metadata ([ADR 9](0009-version-and-build-display.md)) surfaced inside `SettingsDialog`, and retains CI build logs defined in [ADR 11](0011-build-and-diagnostic-logging.md).
 - **Left-anchored tool right-click flyout menu (`ToolContextPopup`):** Shared by [ADR 12](0012-crosshair-opacity-slider-menu.md) (Crosshair `0`–`100%` opacity slider) and [ADR 13](0013-marking-visibility-toggles-and-hotkeys.md) (per-category Hide/Unhide checkboxes on Crosshair, Ruler, and Draw toolbar buttons), styled via [ADR 7](0007-dark-and-light-mode-toggle.md) and aligned with [ADR 8](0008-configurable-toolbar-size.md).
 - **Per-monitor display context (`_resolve_display_context`):** Extracted in [ADR 2](0002-crosshair-ctrl-scroll-zoom.md) and shared by `RulerTool`, `FullscreenCrosshairTool` HUD clamping ([ADR 2](0002-crosshair-ctrl-scroll-zoom.md)), and single-monitor crosshair confinement ([ADR 14](0014-single-screen-crosshair-bounds.md)).
+- **Standalone Firefox extension spin-off (`ospr-lite`):** [ADR 15](0015-ospr-lite-firefox-extension.md) maps desktop features from ADRs 2, 3, 12, 13, and 14 (and roadmap ADRs 1 and 4–11) onto a separate `GPL-3.0-only` Manifest V3 repository coordinated via `UPSTREAM_SYNC.md` commit pins and SVG/license SHA-256 digests without merging Node/Web tooling into `ospr`.
