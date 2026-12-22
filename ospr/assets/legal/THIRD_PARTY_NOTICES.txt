@@ -1,0 +1,70 @@
+OSPR — Third-Party Software Notices
+===================================
+
+OSPR (On Screen Pen Ruler) is licensed under the GNU General Public License v3.0
+(GPL-3.0-only). OSPR depends on the following open-source third-party runtime
+packages listed in requirements.txt and pyproject.toml. Exact installed runtime
+versions for the current environment are displayed in Settings -> About ("Copy
+Build Info").
+
+--------------------------------------------------------------------------------
+1. PySide6-Essentials (6.12.0), shiboken6 (6.12.0), and Qt Runtime Libraries
+--------------------------------------------------------------------------------
+Project:  Qt for Python (PySide6-Essentials & shiboken6) / Qt 6
+Vendor:   The Qt Company Ltd. and contributors
+URL:      https://www.qt.io/qt-for-python
+License:  GNU Lesser General Public License v3.0 (LGPL-3.0) /
+          GNU General Public License v3.0 (GPL-3.0) (open-source dual license)
+
+Notes:
+- OSPR pins PySide6-Essentials==6.12.0 (which installs shiboken6==6.12.0 and core
+  Qt Essentials runtime libraries). Optional add-on packages such as
+  PySide6-Addons, QtPdf, and QtWebEngine are intentionally NOT installed or
+  used by OSPR.
+- Qt and PySide6 are used in accordance with their open-source LGPLv3/GPLv3
+  terms. When redistributing OSPR in binary/frozen form, preserve this notice
+  and comply with GPLv3 Section 6 Corresponding Source obligations.
+
+--------------------------------------------------------------------------------
+2. pynput (1.8.2)
+--------------------------------------------------------------------------------
+Project:  pynput
+Author:   Moses Palmér
+URL:      https://github.com/moses-palmer/pynput
+License:  GNU Lesser General Public License v3.0 (LGPL-3.0)
+
+Notes:
+- Used exclusively by GlobalHotkeyListener to match the eight configured OSPR
+  global function keys (F1-F8) without storing, buffering, or logging any other
+  keystrokes.
+- Platform-specific transitive runtime dependencies installed alongside pynput
+  on certain operating systems:
+    * Linux (X11): python-xlib (GNU LGPLv2.1+) and evdev (Revised BSD License)
+    * macOS: pyobjc-framework-ApplicationServices / pyobjc-framework-Quartz
+      (MIT License)
+
+--------------------------------------------------------------------------------
+3. six (1.17.0)  [Transitive runtime dependency of pynput]
+--------------------------------------------------------------------------------
+Project:  six — Python 2 and 3 compatibility utilities
+URL:      https://github.com/benjaminp/six
+License:  MIT License
+
+Copyright (c) 2010-2024 Benjamin Peterson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -57,7 +57,7 @@ We will add a dedicated, strictly offline **About** tab inside `SettingsDialog` 
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

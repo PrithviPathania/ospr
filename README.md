@@ -18,6 +18,7 @@ OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and 
 - **Whole-Stroke Eraser (`Eraser`)**: Click or drag to sweep away any visible stroke—including committed crosshairs on the active display—with segment interpolation.
 - **Partial-Stroke Section Eraser (`Section Eraser`)**: Drag a swept capsule across any visible stroke to split and erase only the portion inside the radius (materializing crosshairs into bounded segments as needed), committing each drag as a single undoable action. Resize the radius (`2 px`–`200 px`, default `12 px`) via the right-click slider flyout, mouse wheel scroll (without `Ctrl`), or `Alt + Right-Click` drag (outward enlarges, inward shrinks).
 - **Command-Pattern Undo / Redo**: Reversible history for drawing, batch erasing, and Clear All.
+- **Modeless Settings, Keybinds Reference & Offline About (`Settings`)**: Click the bottom **Settings** gear button to open a single-instance modeless `SettingsDialog` (automatically transitioning the overlay to click-through Standby and hiding when an interactive tool activates). Includes atomic per-user JSON persistence (`settings.json`, zero Windows Registry / `QSettings`), a complete read-only **Keybinds** reference, and a strictly offline **About** tab with OSPR's Home Page (`https://ospr-web.vercel.app/`), bundled GPLv3 `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, platform deployment notes, and a plain-language **Privacy & PIPA** disclosure.
 
 ## Installation
 
@@ -115,6 +116,7 @@ When OSPR launches, a frameless, always-on-top **Floating Toolbar** appears alon
 | <img src="ospr/assets/undo.svg" alt="Undo" width="20" height="20" /> | **Undo** | Reverts the last draw, erase batch, or Clear All action. Dimmed when unavailable. |
 | <img src="ospr/assets/redo.svg" alt="Redo" width="20" height="20" /> | **Redo** | Reapplies the last undone action. Automatically cleared when any new action starts. |
 | <img src="ospr/assets/clear.svg" alt="Clear All" width="20" height="20" /> | **Clear All** (`F3`) | Clears all strokes on the canvas as a single undoable command. |
+| <img src="ospr/assets/settings.svg" alt="Settings" width="20" height="20" /> | **Settings** | Opens the modeless **Settings** dialog (**General**, **Keybinds**, and **About**) and transitions the overlay to click-through Standby mode. Intentionally has no global hotkey. |
 
 ## App Guide
 
@@ -124,7 +126,7 @@ Every feature below is shown rendered directly with OSPR's overlay, floating too
 
 Drag the top handle (or toolbar background) to place the palette anywhere on screen. When **Pointer / Standby** is highlighted in slate, the canvas is completely click-through while your annotations stay visible; clicking any tool (or pressing `F1`, `F2`, or `F4`) switches into Interactive mode, and clicking the active tool again (or clicking **Pointer / Standby**) returns to Standby. **Undo** and **Redo** remain dimmed whenever their respective history stacks are empty.
 
-![OSPR Floating Toolbar overview showing Standby mode, Interactive mode with enabled Undo/Redo, and Hide All active state](docs/images/guide/01-floating-toolbar-overview.png)
+![OSPR Floating Toolbar overview showing Standby mode, 11-button layout with bottom Settings button, Interactive mode with enabled Undo/Redo, and Hide All active state](docs/images/guide/01-floating-toolbar-overview.png)
 
 ### 2. Freehand Pen & 45°-Snapped Straight Lines (`F1`)
 
@@ -194,6 +196,34 @@ Both **Draw** (`F1`, freehand curves and `Shift`-snapped straight lines) and **R
 - **`Alt + Right-Click` drag:** While **Draw** or **Ruler** is active, hold `Alt` + Right-Click and drag **outward** to enlarge or **inward** to shrink the live diameter-matched preview ring without committing a stroke (`Esc` cancels and restores the starting width).
 
 ![OSPR Pen and Ruler Sizing showcase showing 1 px to 24 px freehand and straight-line strokes with a 24 px brush preview ring, 1 px to 22 px rulers with scaled HUD offset clearing the bar, and right-click Pen Size and Ruler Size sliders beside the floating toolbar](docs/images/guide/10-pen-and-ruler-sizing.png)
+
+### 11. Settings Dialog & Persistent Configuration (ADR 5)
+
+Click the bottom **Settings** gear button on the floating toolbar (below the second horizontal separator) to open OSPR's single-instance, modeless **Settings** dialog. Opening Settings automatically returns the overlay to click-through **Standby** mode so pointer input is never blocked; activating any interactive drawing tool (via the toolbar or `F1`/`F2`/`F4`) automatically hides Settings, while visibility hotkeys (`F5`–`F8`) keep it open.
+
+- **Local JSON persistence (`settings.json`):** Preferences are stored strictly as bounded UTF-8 JSON (`≤ 256 KiB`, written atomically via same-directory temp file + `Path.replace()`) inside Qt's standard per-user configuration directory (`<config_root>/OSPR/`, e.g., `%LOCALAPPDATA%\OSPR` on Windows, `~/Library/Application Support/OSPR` on macOS, `~/.config/OSPR` on Linux). The folder is created lazily only when a preference is saved, and OSPR never uses `QSettings` or the Windows Registry (`winreg`).
+- **Instant-apply & Reset to Defaults:** Changes take effect immediately without restarting OSPR and never mutate `UndoRedoHistory`. Clicking **Reset to Defaults** restores default preferences in `settings.json` while preserving canvas annotations and saved preset slots.
+
+![OSPR Settings dialog open on the General tab showing Appearance preferences, local settings.json path, Reset to Defaults button, and compact version/Close footer](docs/images/guide/11-settings-general.png)
+
+### 12. In-App Keybinds Reference
+
+Open **Settings → Keybinds** for a complete, read-only reference of every global hotkey (`F1`–`F8`), interactive canvas modifier (`Shift`, `Ctrl + Scroll`, `Scroll`, `Alt + Right-Click` drag, `Escape`), and floating toolbar / right-click flyout control—alongside OSPR's deliberate guarantee that **Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)** and **Settings** have no global hotkeys. *(Planned user customization is tracked in [ADR 17](adr/0017-configurable-keybinds.md).)*
+
+![OSPR Settings Keybinds tab showing categorized Global Hotkeys (F1-F8), Canvas and Tool Controls, and Toolbar and Flyout Controls](docs/images/guide/12-settings-keybinds.png)
+
+### 13. Offline About, License, Deployment & Privacy / PIPA Notice (ADR 6)
+
+Open **Settings → About** for a strictly offline native Qt summary (zero `QWebEngineView`, zero background network requests) featuring:
+
+- **Header & Project Links:** High-contrast 64×64 OSPR logo, running version badge, **Copy Build Info** button (non-identifying version/runtime/platform summary), **Home Page** ([https://ospr-web.vercel.app/](https://ospr-web.vercel.app/)), and **Corresponding Source** ([https://github.com/PrithviPathania/ospr](https://github.com/PrithviPathania/ospr)) rendered as selectable plain text and explicit user-click links.
+- **License & Third-Party Notices:** GPLv3 Appropriate Legal Notices (copyright, *ABSOLUTELY NO WARRANTY* per GPLv3 §§15–16, redistribution terms, Corresponding Source) above the full bundled verbatim `LICENSE.txt`, plus curated `THIRD_PARTY_NOTICES.txt` (`PySide6-Essentials`, `shiboken6`, `pynput`, and `six` MIT notice) loaded via `importlib.resources`.
+- **Deployment & Platform:** Runtime prerequisites, Windows UIPI, macOS Accessibility, Linux X11/Wayland notes, and the GPLv3 §6 binary redistribution checklist.
+- **Privacy & PIPA:** Displays the resolved local configuration directory with a **Copy Path** button, honest disclosure of OS input scope and local JSON persistence, full user deletion control, maintainer privacy contact, and a non-legal-advice disclaimer.
+
+![OSPR Settings About tab on the License sub-tab showing the high-contrast 64x64 logo, Home Page link, Corresponding Source link, GPLv3 Appropriate Legal Notices, and bundled LICENSE.txt](docs/images/guide/13-settings-about-license.png)
+
+![OSPR Settings About tab on the Privacy and PIPA sub-tab showing the local configuration folder, Copy Path button, and offline PIPA privacy disclosure](docs/images/guide/14-settings-about-privacy.png)
 
 ## Platform Caveats
 

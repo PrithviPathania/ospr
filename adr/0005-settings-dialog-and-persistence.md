@@ -50,7 +50,7 @@ We will create a new `ospr/settings/` package providing an immutable typed setti
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

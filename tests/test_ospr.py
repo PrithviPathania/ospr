@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import dataclasses
+import tempfile
 import threading
 import unittest
 from importlib.resources import as_file, files
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from pynput import keyboard
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QUrl
 from PySide6.QtGui import (
+    QDesktopServices,
     QIcon,
     QImage,
     QKeyEvent,
@@ -21,7 +24,7 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFrame, QWidget
 
 from ospr.app import OsprApplication
 from ospr.history import (
@@ -43,6 +46,18 @@ from ospr.overlay import (
     MarkingVisibilityState,
     OverlayMode,
     ScreenDrawingOverlayWindow,
+)
+from ospr.settings import (
+    HOME_PAGE_URL,
+    SOURCE_REPOSITORY_URL,
+    AboutTab,
+    AppSettings,
+    SettingsDialog,
+    SettingsManager,
+    SettingsStore,
+    ThemeMode,
+    ToolbarSize,
+    render_tinted_logo_pixmap,
 )
 from ospr.toolbar import FloatingToolbarWindow, SectionEraserPopup, ToolContextPopup
 from ospr.tools import (
@@ -92,6 +107,14 @@ class OsprTestCase(unittest.TestCase):
         cls.qt_app = (
             existing if isinstance(existing, QApplication) else QApplication([])
         )
+
+    def _create_isolated_settings_manager(self) -> tuple[SettingsManager, Path]:
+        """Create a temp-directory-backed SettingsManager so tests never touch user config."""
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        config_dir = Path(temp_dir.name) / "OSPR"
+        store = SettingsStore(config_path=config_dir / "settings.json")
+        return SettingsManager(store=store), config_dir
 
 
 class TestRulerTool(OsprTestCase):
@@ -736,7 +759,11 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
             return inst
 
         hotkey_listener = GlobalHotkeyListener(listener_factory=make_listener)
-        app = OsprApplication(hotkey_listener=hotkey_listener)
+        settings_manager, _ = self._create_isolated_settings_manager()
+        app = OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+        )
         overlay: ScreenDrawingOverlayWindow = app.screen_drawing_overlay_window
         toolbar: FloatingToolbarWindow = app.floating_toolbar_window
 
@@ -832,7 +859,11 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
             return inst
 
         hotkey_listener = GlobalHotkeyListener(listener_factory=make_listener)
-        app = OsprApplication(hotkey_listener=hotkey_listener)
+        settings_manager, _ = self._create_isolated_settings_manager()
+        app = OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+        )
         overlay = app.screen_drawing_overlay_window
         toolbar = app.floating_toolbar_window
 
@@ -1049,7 +1080,11 @@ class TestToolbarDeselectionAndZOrder(OsprTestCase):
             return listener
 
         hotkey_listener = GlobalHotkeyListener(listener_factory=factory)
-        app = OsprApplication(hotkey_listener=hotkey_listener)
+        settings_manager, _ = self._create_isolated_settings_manager()
+        app = OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+        )
         return app, fake_listeners
 
     def test_clicking_each_tool_button_toggles_interactive_and_back_to_standby(
@@ -1359,7 +1394,11 @@ class TestCrosshairOpacityPopupAndLiveOpacity(OsprTestCase):
         hotkey_listener = GlobalHotkeyListener(
             listener_factory=lambda **kw: _FakeDaemonListener(**kw)
         )
-        return OsprApplication(hotkey_listener=hotkey_listener)
+        settings_manager, _ = self._create_isolated_settings_manager()
+        return OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+        )
 
     def test_right_click_opens_left_anchored_popup_without_toggling_tool(self) -> None:
         app = self._create_app()
@@ -1495,7 +1534,11 @@ class TestMarkingVisibilityTogglesAndHotkeys(OsprTestCase):
             return listener
 
         hotkey_listener = GlobalHotkeyListener(listener_factory=factory)
-        app = OsprApplication(hotkey_listener=hotkey_listener)
+        settings_manager, _ = self._create_isolated_settings_manager()
+        app = OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+        )
         return app, fake_listeners
 
     @staticmethod
@@ -1823,7 +1866,11 @@ class TestSectionEraserIntegration(OsprTestCase):
         hotkey_listener = GlobalHotkeyListener(
             listener_factory=lambda **kw: _FakeDaemonListener(**kw)
         )
-        return OsprApplication(hotkey_listener=hotkey_listener)
+        settings_manager, _ = self._create_isolated_settings_manager()
+        return OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+        )
 
     def test_slider_popup_wheel_and_alt_right_drag_stay_in_sync(self) -> None:
         app = self._create_app()
@@ -2068,7 +2115,11 @@ class TestPenAndRulerSizingIntegration(OsprTestCase):
         hotkey_listener = GlobalHotkeyListener(
             listener_factory=lambda **kw: _FakeDaemonListener(**kw)
         )
-        return OsprApplication(hotkey_listener=hotkey_listener)
+        settings_manager, _ = self._create_isolated_settings_manager()
+        return OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+        )
 
     def test_pen_and_ruler_sliders_wheel_alt_right_drag_and_history_safety(
         self,
@@ -2458,6 +2509,271 @@ class TestPenAndRulerSizingIntegration(OsprTestCase):
         for _ in range(4):
             overlay.undo()
         self.assertEqual(overlay.history.strokes, (wide_pen, wide_ruler))
+
+
+class TestSettingsDialogAndAboutIntegration(OsprTestCase):
+    """GUI & integration tests for ADRs 5 & 6, Keybinds tab, and Home Page link."""
+
+    def _create_app(
+        self,
+    ) -> tuple[OsprApplication, list[_FakeDaemonListener], Path]:
+        fake_listeners: list[_FakeDaemonListener] = []
+
+        def factory(**kw: Any) -> _FakeDaemonListener:
+            listener = _FakeDaemonListener(**kw)
+            fake_listeners.append(listener)
+            return listener
+
+        hotkey_listener = GlobalHotkeyListener(listener_factory=factory)
+        settings_manager, config_dir = self._create_isolated_settings_manager()
+        app = OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+        )
+        self.addCleanup(app._close_settings_dialog)
+        self.addCleanup(app.floating_toolbar_window.close)
+        self.addCleanup(app.screen_drawing_overlay_window.close)
+        return app, fake_listeners, config_dir
+
+    def test_toolbar_settings_button_layout_signal_and_hotkey_boundary(self) -> None:
+        app, _, _ = self._create_app()
+        toolbar = app.floating_toolbar_window
+        toolbar.show()
+        self.qt_app.processEvents()
+
+        # organizationName must remain unset so AppConfigLocation avoids OSPR/OSPR
+        self.assertEqual(self.qt_app.organizationName(), "")
+        self.assertEqual(self.qt_app.applicationName(), "OSPR")
+
+        # settings_button is non-checkable, has SVG icon, tooltip "Settings",
+        # and sits in the bottom utility group below a second horizontal separator
+        btn = toolbar.settings_button
+        self.assertFalse(btn.isCheckable())
+        self.assertEqual(btn.toolTip(), "Settings")
+        self.assertEqual(btn.accessibleName(), "Settings")
+        self.assertFalse(btn.icon().isNull())
+        self.assertTrue(btn.shortcut().isEmpty())
+        self.assertGreater(btn.y(), toolbar.clear_all_button.y())
+
+        hlines = [
+            frame
+            for frame in toolbar.findChildren(
+                QFrame,
+                options=Qt.FindChildOption.FindDirectChildrenOnly,
+            )
+            if frame.frameShape() == QFrame.Shape.HLine
+        ]
+        self.assertEqual(len(hlines), 2)
+        self.assertGreater(btn.y(), hlines[1].y())
+        self.assertGreater(hlines[1].y(), toolbar.clear_all_button.y())
+
+        # GlobalHotkeyListener remains strictly limited to the 8 F1-F8 keys
+        self.assertEqual(
+            len(dataclasses.fields(app.global_hotkey_listener.bindings)), 8
+        )
+
+    def test_settings_dialog_lifecycle_standby_auto_hide_and_visibility_hotkeys(
+        self,
+    ) -> None:
+        app, fake_listeners, _ = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+
+        # Lazily instantiated: not created until first requested
+        self.assertIsNone(app.settings_dialog)
+
+        # Activate Draw mode, then click Settings -> returns to STANDBY and opens dialog
+        toolbar.select_tool(ToolType.DRAW)
+        self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
+
+        toolbar.settings_button.click()
+        self.qt_app.processEvents()
+
+        dialog: SettingsDialog | None = app.settings_dialog
+        self.assertIsNotNone(dialog)
+        assert dialog is not None
+        self.assertTrue(dialog.isVisible())
+        self.assertFalse(dialog.isModal())
+        self.assertTrue(bool(dialog.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.assertIsNone(toolbar.active_tool)
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+
+        # Clicking Settings again reuses the single modeless dialog instance
+        toolbar.settings_button.click()
+        self.qt_app.processEvents()
+        self.assertIs(app.settings_dialog, dialog)
+        self.assertTrue(dialog.isVisible())
+
+        # Visibility hotkeys (F5-F8) do NOT enter INTERACTIVE and leave Settings open
+        app.global_hotkey_listener.start()
+        try:
+            thread = fake_listeners[0]
+            for vis_key in (
+                keyboard.Key.f5,
+                keyboard.Key.f6,
+                keyboard.Key.f7,
+                keyboard.Key.f8,
+            ):
+                thread.simulate_key_from_thread(vis_key)
+                self.qt_app.processEvents()
+                self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+                self.assertTrue(dialog.isVisible())
+
+            # Interactive hotkeys (F1, F2, F4) hide SettingsDialog automatically
+            for tool_key in (keyboard.Key.f1, keyboard.Key.f2, keyboard.Key.f4):
+                toolbar.settings_button.click()
+                self.qt_app.processEvents()
+                self.assertTrue(dialog.isVisible())
+
+                thread.simulate_key_from_thread(tool_key)
+                self.qt_app.processEvents()
+                self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
+                self.assertFalse(dialog.isVisible())
+
+                # Toggle tool off via hotkey
+                thread.simulate_key_from_thread(tool_key)
+                self.qt_app.processEvents()
+                self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+
+            # Selecting a tool via toolbar button also auto-hides SettingsDialog
+            toolbar.settings_button.click()
+            self.qt_app.processEvents()
+            self.assertTrue(dialog.isVisible())
+            toolbar.eraser_button.click()
+            self.qt_app.processEvents()
+            self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
+            self.assertFalse(dialog.isVisible())
+
+            # Re-open and verify aboutToQuit closes dialog and stops hotkeys cleanly
+            toolbar.settings_button.click()
+            self.qt_app.processEvents()
+            self.assertTrue(dialog.isVisible())
+            app._on_about_to_quit()
+            self.qt_app.processEvents()
+            self.assertFalse(dialog.isVisible())
+            self.assertFalse(app.global_hotkey_listener.is_listening)
+        finally:
+            app.global_hotkey_listener.stop()
+
+    def test_settings_dialog_tabs_live_sync_reset_and_history_isolation(self) -> None:
+        app, _, config_dir = self._create_app()
+        presets_dir = config_dir / "presets"
+        presets_dir.mkdir(parents=True)
+        preset_slot = presets_dir / "slot_01.ospr.json"
+        preset_slot.write_text('{"slot": 1}', encoding="utf-8")
+
+        app.history.add_stroke(
+            StraightLineStroke(start_point=QPoint(10, 20), end_point=QPoint(110, 20))
+        )
+
+        dialog = app.open_settings_dialog()
+        self.qt_app.processEvents()
+
+        # Verify 3 top-level tabs and compact footer
+        self.assertEqual(dialog.tab_widget.count(), 3)
+        self.assertEqual(dialog.tab_widget.tabText(0), "General")
+        self.assertEqual(dialog.tab_widget.tabText(1), "Keybinds")
+        self.assertEqual(dialog.tab_widget.tabText(2), "About")
+        self.assertIn("v", dialog.version_footer_label.text())
+
+        # Live sync from SettingsManager.update()
+        app.settings_manager.update(
+            theme=ThemeMode.LIGHT,
+            toolbar_size=ToolbarSize.EXTRA_LARGE,
+        )
+        self.qt_app.processEvents()
+        self.assertEqual(dialog.theme_value_label.text(), "Light")
+        self.assertIn("Extra Large", dialog.toolbar_size_value_label.text())
+
+        # Reset to Defaults restores defaults, preserves presets, and isolates history
+        dialog.reset_defaults_button.click()
+        self.qt_app.processEvents()
+        self.assertEqual(app.settings_manager.settings, AppSettings())
+        self.assertEqual(dialog.theme_value_label.text(), "Dark")
+        self.assertIn("Medium", dialog.toolbar_size_value_label.text())
+        self.assertTrue(dialog.reset_feedback_label.isVisible())
+        self.assertTrue(preset_slot.is_file())
+        self.assertEqual(len(app.history.strokes), 1)
+        self.assertTrue(app.history.can_undo)
+
+        # Close button closes the modeless dialog cleanly
+        dialog.close_button.click()
+        self.qt_app.processEvents()
+        self.assertFalse(dialog.isVisible())
+
+    def test_keybinds_tab_and_offline_about_tab_with_home_page_and_logo(self) -> None:
+        app, _, config_dir = self._create_app()
+        dialog = app.open_settings_dialog()
+        self.qt_app.processEvents()
+
+        # Verify Keybinds tab completeness
+        keybinds_tab = dialog.keybinds_tab
+        self.assertEqual(len(keybinds_tab.groups), 3)
+        self.assertIn("Ctrl+Z", keybinds_tab.note_label.text())
+
+        # Verify About tab uses strictly native widgets (zero QWebEngineView)
+        about_tab: AboutTab = dialog.about_tab
+        for child in about_tab.findChildren(QWidget):
+            self.assertNotIn("WebEngine", type(child).__name__)
+
+        # Verify 64x64 OSPR LOGO.svg renders crisp tinted pixels
+        logo_pixmap = render_tinted_logo_pixmap()
+        self.assertFalse(logo_pixmap.isNull())
+        self.assertEqual(logo_pixmap.size(), QSize(64, 64))
+        logo_img = logo_pixmap.toImage()
+        non_transparent = sum(
+            1
+            for y in range(logo_img.height())
+            for x in range(logo_img.width())
+            if logo_img.pixelColor(x, y).alpha() > 40
+        )
+        self.assertGreater(non_transparent, 150)
+
+        # Verify Home Page and Corresponding Source links are visible, selectable,
+        # and only invoke QDesktopServices.openUrl on explicit user activation
+        self.assertIn("Home Page", about_tab.home_page_label.text())
+        self.assertIn(HOME_PAGE_URL, about_tab.home_page_label.text())
+        self.assertFalse(about_tab.home_page_label.openExternalLinks())
+        self.assertIn(SOURCE_REPOSITORY_URL, about_tab.source_link_label.text())
+
+        with patch.object(
+            QDesktopServices, "openUrl", return_value=True
+        ) as mock_open_url:
+            about_tab.home_page_label.linkActivated.emit(HOME_PAGE_URL)
+            mock_open_url.assert_called_once_with(QUrl(HOME_PAGE_URL))
+
+        # Verify all 4 About sub-tabs and their contents
+        self.assertEqual(about_tab.sub_tabs.count(), 4)
+        self.assertIn("ABSOLUTELY NO WARRANTY", about_tab.legal_notice_label.text())
+        self.assertIn(HOME_PAGE_URL, about_tab.legal_notice_label.text())
+        self.assertIn(
+            "GNU GENERAL PUBLIC LICENSE", about_tab.license_text_edit.toPlainText()
+        )
+        self.assertIn(
+            "PySide6-Essentials", about_tab.third_party_text_edit.toPlainText()
+        )
+        self.assertIn("Wayland", about_tab.deployment_text_edit.toPlainText())
+        self.assertEqual(about_tab.config_path_edit.text(), str(config_dir))
+        self.assertIn(str(config_dir), about_tab.privacy_text_edit.toPlainText())
+        self.assertIn(
+            "not constitute formal legal advice",
+            about_tab.privacy_text_edit.toPlainText().lower(),
+        )
+
+        # Verify Copy Path and Copy Build Info clipboard actions
+        clipboard = QApplication.clipboard()
+        assert clipboard is not None
+        about_tab.copy_path_button.click()
+        self.assertEqual(clipboard.text(), str(config_dir))
+
+        about_tab.copy_build_info_button.click()
+        self.assertIn("OSPR ", clipboard.text())
+
+        # Verify memory-only AboutTab disables Copy Path cleanly
+        memory_about = AboutTab(config_dir=None)
+        self.addCleanup(memory_about.close)
+        self.assertFalse(memory_about.copy_path_button.isEnabled())
+        self.assertIn("memory-only", memory_about.config_path_edit.text().lower())
 
 
 if __name__ == "__main__":

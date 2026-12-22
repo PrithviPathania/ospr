@@ -16,6 +16,8 @@ from ospr.overlay.screen_drawing_overlay_window import (
     OverlayMode,
     ScreenDrawingOverlayWindow,
 )
+from ospr.settings.manager import SettingsManager
+from ospr.settings.settings_dialog import SettingsDialog
 from ospr.toolbar.floating_toolbar_window import FloatingToolbarWindow
 from ospr.tools.drawing_tool import ToolType
 
@@ -55,13 +57,15 @@ class OsprApplication:
         command_line_arguments: list[str] | None = None,
         hotkey_bindings: HotkeyBindings | None = None,
         hotkey_listener: GlobalHotkeyListener | None = None,
+        settings_manager: SettingsManager | None = None,
     ) -> None:
-        """Initialize the Qt application context, history, hotkeys, and top-level windows.
+        """Initialize the Qt application context, settings, history, hotkeys, and windows.
 
         Args:
             command_line_arguments: Optional command line argument list.
             hotkey_bindings: Optional configurable global hotkey bindings (F1–F8).
             hotkey_listener: Optional preconfigured GlobalHotkeyListener instance.
+            settings_manager: Optional preconfigured SettingsManager instance (ADR 5).
         """
         arguments: list[str] = (
             command_line_arguments if command_line_arguments is not None else sys.argv
@@ -72,8 +76,14 @@ class OsprApplication:
             if isinstance(existing_app, QApplication)
             else QApplication(arguments)
         )
+        # Keep organizationName unset so AppConfigLocation resolves to <config_root>/OSPR/.
         self._qt_application.setApplicationName("OSPR")
         self._qt_application.setApplicationDisplayName("OSPR")
+
+        self._settings_manager: SettingsManager = (
+            settings_manager if settings_manager is not None else SettingsManager()
+        )
+        self._settings_dialog: SettingsDialog | None = None
 
         self._history: UndoRedoHistory = UndoRedoHistory()
         self._screen_drawing_overlay_window: ScreenDrawingOverlayWindow = (
@@ -100,7 +110,7 @@ class OsprApplication:
         self._connect_windows()
         self._sync_toolbar_transient_parent(ensure_handles=True)
         self._connect_hotkeys()
-        self._qt_application.aboutToQuit.connect(self._global_hotkey_listener.stop)
+        self._qt_application.aboutToQuit.connect(self._on_about_to_quit)
 
     def _connect_windows(self) -> None:
         """Wire signals between the floating toolbar and the drawing overlay window."""
@@ -116,6 +126,9 @@ class OsprApplication:
         )
         self._floating_toolbar_window.clear_all_requested.connect(
             self._screen_drawing_overlay_window.clear_all
+        )
+        self._floating_toolbar_window.settings_requested.connect(
+            self.open_settings_dialog
         )
         self._floating_toolbar_window.crosshair_opacity_changed.connect(
             self._screen_drawing_overlay_window.set_crosshair_opacity
@@ -255,9 +268,53 @@ class OsprApplication:
         if self._floating_toolbar_window.isVisible():
             self._floating_toolbar_window.raise_()
 
-    def _on_overlay_mode_changed(self, _mode: OverlayMode) -> None:
-        """Keep the floating toolbar stacked above the overlay across mode transitions."""
+    def open_settings_dialog(self) -> SettingsDialog:
+        """Return the overlay to STANDBY and show/focus the single SettingsDialog."""
+        self._floating_toolbar_window.select_tool(None)
+
+        if self._settings_dialog is None or not Shiboken.isValid(self._settings_dialog):
+            self._settings_dialog = SettingsDialog(
+                settings_manager=self._settings_manager,
+                hotkey_bindings=self._global_hotkey_listener.bindings,
+            )
+
+        self._settings_dialog.show()
+        self._settings_dialog.raise_()
+        self._settings_dialog.activateWindow()
+        return self._settings_dialog
+
+    def _close_settings_dialog(self) -> None:
+        """Close the lazily instantiated SettingsDialog cleanly if it exists."""
+        if self._settings_dialog is not None and Shiboken.isValid(
+            self._settings_dialog
+        ):
+            self._settings_dialog.close()
+
+    def _on_about_to_quit(self) -> None:
+        """Stop global hotkeys and close SettingsDialog cleanly on application exit."""
+        self._close_settings_dialog()
+        self._global_hotkey_listener.stop()
+
+    def _on_overlay_mode_changed(self, mode: OverlayMode) -> None:
+        """Keep toolbar above overlay and auto-hide SettingsDialog in INTERACTIVE mode."""
         self._ensure_toolbar_on_top()
+        if (
+            mode is OverlayMode.INTERACTIVE
+            and self._settings_dialog is not None
+            and Shiboken.isValid(self._settings_dialog)
+            and self._settings_dialog.isVisible()
+        ):
+            self._settings_dialog.hide()
+
+    @property
+    def settings_manager(self) -> SettingsManager:
+        """Return the shared reactive SettingsManager instance."""
+        return self._settings_manager
+
+    @property
+    def settings_dialog(self) -> SettingsDialog | None:
+        """Return the lazily instantiated modeless SettingsDialog, or None if unopened."""
+        return self._settings_dialog
 
     @property
     def history(self) -> UndoRedoHistory:
@@ -298,6 +355,7 @@ class OsprApplication:
             self._ensure_toolbar_on_top()
             return self._qt_application.exec()
         finally:
+            self._close_settings_dialog()
             self._global_hotkey_listener.stop()
 
 
