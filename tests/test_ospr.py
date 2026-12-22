@@ -2279,6 +2279,92 @@ class TestPenAndRulerSizingIntegration(OsprTestCase):
         self.assertGreaterEqual(thick_h, 22)
         self.assertGreaterEqual(ruler_h, 18)
 
+    def test_draw_mid_drag_resize_and_width_change_repaint_active_stroke(
+        self,
+    ) -> None:
+        overlay = ScreenDrawingOverlayWindow()
+        overlay.setWindowFlags(Qt.WindowType.Widget)
+        overlay.resize(600, 400)
+        overlay.set_active_tool(ToolType.DRAW)
+
+        dirty_rects: list[QRect] = []
+        original_update_dirty_rect = overlay._update_dirty_rect
+
+        def capture_dirty_rect(rect: QRect) -> None:
+            if not rect.isEmpty():
+                dirty_rects.append(QRect(rect))
+            original_update_dirty_rect(rect)
+
+        with patch.object(
+            overlay, "_update_dirty_rect", side_effect=capture_dirty_rect
+        ):
+            # Begin a left-drag straight/freehand stroke spanning x=40..320
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(40, 120),
+                    QPointF(40, 120),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            overlay.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    QPointF(320, 120),
+                    QPointF(320, 120),
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+
+            # Mid-drag wheel scroll widens stroke and must repaint from drag start to cursor
+            dirty_rects.clear()
+            overlay.wheelEvent(
+                _make_wheel_event(
+                    QPointF(320, 120), 120, modifiers=Qt.KeyboardModifier.NoModifier
+                )
+            )
+            self.assertEqual(overlay.pen_line_width, 4)
+            self.assertTrue(
+                any(
+                    r.contains(QPoint(40, 120)) and r.contains(QPoint(320, 120))
+                    for r in dirty_rects
+                )
+            )
+
+            # Mid-drag programmatic width change must also repaint the active stroke bounds
+            dirty_rects.clear()
+            overlay.set_pen_line_width(24)
+            self.assertTrue(
+                any(
+                    r.contains(QPoint(40, 120)) and r.contains(QPoint(320, 120))
+                    for r in dirty_rects
+                )
+            )
+
+            # Alt + Right-Click during an active drag cancels and repaints the abandoned path
+            dirty_rects.clear()
+            overlay.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(320, 120),
+                    QPointF(320, 120),
+                    Qt.MouseButton.RightButton,
+                    Qt.MouseButton.RightButton,
+                    Qt.KeyboardModifier.AltModifier,
+                )
+            )
+            self.assertTrue(overlay.pen_size_controller.is_resizing)
+            self.assertTrue(
+                any(
+                    r.contains(QPoint(40, 120)) and r.contains(QPoint(320, 120))
+                    for r in dirty_rects
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

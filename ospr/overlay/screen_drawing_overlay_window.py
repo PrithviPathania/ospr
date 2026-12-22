@@ -434,16 +434,20 @@ class ScreenDrawingOverlayWindow(QWidget):
 
     def set_pen_line_width(self, width: int | float) -> None:
         """Update Draw stroke width (freehand + straight line) and repaint preview ring."""
+        previous_center: QPoint | None = self._pen_size_controller.preview_center
+        previous_pad: int = self._pen_dirty_padding()
         previous_rect: QRect = self._pen_size_controller.preview_dirty_rect(
-            self._pen_size_controller.preview_center,
-            canvas_bounds=self.rect(),
-        )
+            previous_center,
+            canvas_bounds=self._pen_preview_bounds(previous_center),
+        ).united(self._active_draw_dirty_rect(previous_pad))
         if not self._pen_size_controller.set_line_width(width):
             return
+        new_center: QPoint | None = self._pen_size_controller.preview_center
+        new_pad: int = self._pen_dirty_padding()
         new_rect: QRect = self._pen_size_controller.preview_dirty_rect(
-            self._pen_size_controller.preview_center,
-            canvas_bounds=self.rect(),
-        )
+            new_center,
+            canvas_bounds=self._pen_preview_bounds(new_center),
+        ).united(self._active_draw_dirty_rect(new_pad))
         self._update_dirty_rect(previous_rect.united(new_rect))
 
     def set_ruler_line_width(self, width: int | float) -> None:
@@ -473,6 +477,30 @@ class ScreenDrawingOverlayWindow(QWidget):
         return FullscreenCrosshairTool.strip_padding_for_width(
             self._pen_size_controller.line_width, _DIRTY_RECT_PADDING
         )
+
+    def _pen_preview_bounds(self, point: QPoint | None) -> QRect:
+        """Return active monitor bounds for clamping the Draw size-resize badge."""
+        if point is None:
+            return self.rect()
+        return self._resolve_display_context(point).screen_bounds
+
+    def _active_draw_dirty_rect(self, padding: int) -> QRect:
+        """Return padded dirty bounds covering any in-progress Draw stroke."""
+        if not self._is_dragging:
+            return QRect()
+        dirty_rect: QRect = self._line_dirty_rect(
+            self._drag_start_position,
+            self._current_position,
+            padding,
+        )
+        if not self._active_freehand_path.isEmpty():
+            path_rect: QRect = (
+                self._active_freehand_path.controlPointRect()
+                .toAlignedRect()
+                .adjusted(-padding, -padding, padding, padding)
+            )
+            dirty_rect = dirty_rect.united(path_rect)
+        return dirty_rect
 
     def _on_section_eraser_radius_changed(self, new_radius: float) -> None:
         """Broadcast section-eraser radius changes to toolbar slider listeners."""
@@ -1125,14 +1153,18 @@ class ScreenDrawingOverlayWindow(QWidget):
                 self._active_tool is ToolType.DRAW
                 and self._pen_size_controller.is_resizing
             ):
+                previous_center: QPoint | None = (
+                    self._pen_size_controller.preview_center
+                )
                 previous_rect = self._pen_size_controller.preview_dirty_rect(
-                    self._pen_size_controller.preview_center,
-                    canvas_bounds=self.rect(),
+                    previous_center,
+                    canvas_bounds=self._pen_preview_bounds(previous_center),
                 )
                 self._pen_size_controller.cancel_resize()
+                new_center: QPoint | None = self._pen_size_controller.preview_center
                 new_rect = self._pen_size_controller.preview_dirty_rect(
-                    self._pen_size_controller.preview_center,
-                    canvas_bounds=self.rect(),
+                    new_center,
+                    canvas_bounds=self._pen_preview_bounds(new_center),
                 )
                 self._update_dirty_rect(previous_rect.united(new_rect))
                 event.accept()
@@ -1175,10 +1207,12 @@ class ScreenDrawingOverlayWindow(QWidget):
         ):
             position: QPoint = event.position().toPoint()
             self._raw_cursor_position = position
+            previous_center: QPoint | None = self._pen_size_controller.preview_center
+            previous_pad: int = self._pen_dirty_padding()
             previous_rect: QRect = self._pen_size_controller.preview_dirty_rect(
-                self._pen_size_controller.preview_center,
-                canvas_bounds=self.rect(),
-            )
+                previous_center,
+                canvas_bounds=self._pen_preview_bounds(previous_center),
+            ).united(self._active_draw_dirty_rect(previous_pad))
             if not self._pen_size_controller.is_resizing:
                 self._pen_size_controller.set_cursor_position(position)
             step_delta: int = int(
@@ -1192,10 +1226,12 @@ class ScreenDrawingOverlayWindow(QWidget):
                 event.angleDelta().y(),
                 step_delta=step_delta,
             )
+            new_center: QPoint | None = self._pen_size_controller.preview_center
+            new_pad: int = self._pen_dirty_padding()
             new_rect: QRect = self._pen_size_controller.preview_dirty_rect(
-                self._pen_size_controller.preview_center,
-                canvas_bounds=self.rect(),
-            )
+                new_center,
+                canvas_bounds=self._pen_preview_bounds(new_center),
+            ).united(self._active_draw_dirty_rect(new_pad))
             self._update_dirty_rect(previous_rect.united(new_rect))
             event.accept()
             return
@@ -1335,7 +1371,7 @@ class ScreenDrawingOverlayWindow(QWidget):
             previous_pos = self._pen_size_controller.cursor_position
             self._pen_size_controller.clear_preview()
             dirty_rect = self._pen_size_controller.preview_dirty_rect(
-                previous_pos, canvas_bounds=self.rect()
+                previous_pos, canvas_bounds=self._pen_preview_bounds(previous_pos)
             )
             if not dirty_rect.isEmpty():
                 self.update(dirty_rect)
@@ -1386,17 +1422,22 @@ class ScreenDrawingOverlayWindow(QWidget):
                 event.accept()
                 return
             if self._active_tool is ToolType.DRAW:
+                abandoned_draw_rect: QRect = self._active_draw_dirty_rect(
+                    self._pen_dirty_padding()
+                )
                 self._is_dragging = False
                 self._active_freehand_points.clear()
                 self._active_freehand_path = QPainterPath()
+                previous_center = self._pen_size_controller.preview_center
                 previous_rect = self._pen_size_controller.preview_dirty_rect(
-                    self._pen_size_controller.preview_center,
-                    canvas_bounds=self.rect(),
-                )
+                    previous_center,
+                    canvas_bounds=self._pen_preview_bounds(previous_center),
+                ).united(abandoned_draw_rect)
                 self._pen_size_controller.begin_resize(position)
+                new_center = self._pen_size_controller.preview_center
                 new_rect = self._pen_size_controller.preview_dirty_rect(
-                    self._pen_size_controller.preview_center,
-                    canvas_bounds=self.rect(),
+                    new_center,
+                    canvas_bounds=self._pen_preview_bounds(new_center),
                 )
                 self._update_dirty_rect(previous_rect.united(new_rect))
                 event.accept()
@@ -1605,28 +1646,31 @@ class ScreenDrawingOverlayWindow(QWidget):
             return
 
         if self._active_tool is ToolType.DRAW and self._pen_size_controller.is_resizing:
+            previous_center = self._pen_size_controller.preview_center
             previous_rect = self._pen_size_controller.preview_dirty_rect(
-                self._pen_size_controller.preview_center,
-                canvas_bounds=self.rect(),
+                previous_center,
+                canvas_bounds=self._pen_preview_bounds(previous_center),
             )
             self._pen_size_controller.update_resize(raw_position)
+            new_center = self._pen_size_controller.preview_center
             new_rect = self._pen_size_controller.preview_dirty_rect(
-                self._pen_size_controller.preview_center,
-                canvas_bounds=self.rect(),
+                new_center,
+                canvas_bounds=self._pen_preview_bounds(new_center),
             )
             self._update_dirty_rect(previous_rect.united(new_rect))
             event.accept()
             return
 
         if self._active_tool is ToolType.DRAW and not self._is_dragging:
+            previous_center = self._pen_size_controller.preview_center
             previous_rect = self._pen_size_controller.preview_dirty_rect(
-                self._pen_size_controller.preview_center,
-                canvas_bounds=self.rect(),
+                previous_center,
+                canvas_bounds=self._pen_preview_bounds(previous_center),
             )
             self._pen_size_controller.set_cursor_position(raw_position)
             new_rect = self._pen_size_controller.preview_dirty_rect(
                 raw_position,
-                canvas_bounds=self.rect(),
+                canvas_bounds=self._pen_preview_bounds(raw_position),
             )
             self._update_dirty_rect(previous_rect.united(new_rect))
             event.accept()
@@ -1714,14 +1758,16 @@ class ScreenDrawingOverlayWindow(QWidget):
             ):
                 position = event.position().toPoint()
                 self._raw_cursor_position = position
+                previous_center = self._pen_size_controller.preview_center
                 previous_rect = self._pen_size_controller.preview_dirty_rect(
-                    self._pen_size_controller.preview_center,
-                    canvas_bounds=self.rect(),
+                    previous_center,
+                    canvas_bounds=self._pen_preview_bounds(previous_center),
                 )
                 self._pen_size_controller.end_resize(position)
+                new_center = self._pen_size_controller.preview_center
                 new_rect = self._pen_size_controller.preview_dirty_rect(
-                    self._pen_size_controller.preview_center,
-                    canvas_bounds=self.rect(),
+                    new_center,
+                    canvas_bounds=self._pen_preview_bounds(new_center),
                 )
                 self._update_dirty_rect(previous_rect.united(new_rect))
                 event.accept()
@@ -1959,7 +2005,9 @@ class ScreenDrawingOverlayWindow(QWidget):
                 self._pen_size_controller.render_preview(
                     painter,
                     show_hover_ring=not self._is_dragging,
-                    canvas_bounds=self.rect(),
+                    canvas_bounds=self._pen_preview_bounds(
+                        self._pen_size_controller.preview_center
+                    ),
                 )
 
         painter.end()
