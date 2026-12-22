@@ -38,10 +38,16 @@ from ospr.settings.about_info import (
     load_license_text,
     load_third_party_notices_text,
 )
+from ospr.settings.theme import (
+    DARK_PALETTE,
+    LIGHT_PALETTE,
+    ThemePalette,
+    parse_css_color_rgba,
+)
 
 _LOGO_LOGICAL_SIZE: QSize = QSize(64, 64)
-_DARK_LOGO_TINT: QColor = QColor("#93c5fd")
-_LIGHT_LOGO_TINT: QColor = QColor("#1b365d")
+_DARK_LOGO_TINT: QColor = QColor(*parse_css_color_rgba(DARK_PALETTE.logo_tint))
+_LIGHT_LOGO_TINT: QColor = QColor(*parse_css_color_rgba(LIGHT_PALETTE.logo_tint))
 _COPY_FEEDBACK_MS: int = 1800
 _ALLOWED_EXTERNAL_URLS: frozenset[str] = frozenset(
     {HOME_PAGE_URL, SOURCE_REPOSITORY_URL}
@@ -109,6 +115,8 @@ class AboutTab(QWidget):
         self._config_dir: Path | None = config_dir
         self._runtime_summary: str = format_runtime_summary()
         self._feedback_timers: dict[QPushButton, QTimer] = {}
+        self._link_color: str = DARK_PALETTE.dialog_link
+        self._logo_tint: QColor = QColor(_DARK_LOGO_TINT)
 
         root_layout: QVBoxLayout = QVBoxLayout(self)
         root_layout.setContentsMargins(12, 12, 12, 12)
@@ -184,14 +192,60 @@ class AboutTab(QWidget):
         """Return the read-only QPlainTextEdit displaying the Privacy & PIPA notice."""
         return self._privacy_text_edit
 
-    def refresh_logo(self, *, dark_mode: bool = True) -> None:
-        """Re-render the 64x64 OSPR logo tinted for dark or light dialog surfaces."""
-        tint: QColor = _DARK_LOGO_TINT if dark_mode else _LIGHT_LOGO_TINT
+    def _format_home_page_html(self) -> str:
+        """Return rich-text HTML for the Home Page link using the active link color."""
+        return (
+            f'<b>Home Page:</b> <a href="{HOME_PAGE_URL}" '
+            f'style="color: {self._link_color}; text-decoration: none;">'
+            f"{HOME_PAGE_URL}</a>"
+        )
+
+    def _format_source_link_html(self) -> str:
+        """Return rich-text HTML for the Corresponding Source link."""
+        return (
+            f'<b>Corresponding Source:</b> <a href="{SOURCE_REPOSITORY_URL}" '
+            f'style="color: {self._link_color}; text-decoration: none;">'
+            f"{SOURCE_REPOSITORY_URL}</a>"
+        )
+
+    def _format_legal_notice_html(self) -> str:
+        """Return rich-text HTML for the GPLv3 legal notice box."""
+        return (
+            f"<b>{COPYRIGHT_NOTICE}</b><br>"
+            f"Licensed under the <b>{LICENSE_NAME} ({LICENSE_SPDX_ID})</b>.<br>"
+            "This program comes with <b>ABSOLUTELY NO WARRANTY</b> (GPLv3 §§15–16). "
+            "This is free software, and you are welcome to redistribute and/or modify "
+            "it under the terms of the GNU General Public License v3.0.<br>"
+            f'Home Page: <a href="{HOME_PAGE_URL}" style="color: {self._link_color};">'
+            f"{HOME_PAGE_URL}</a> &nbsp;·&nbsp; "
+            f'Corresponding Source: <a href="{SOURCE_REPOSITORY_URL}" '
+            f'style="color: {self._link_color};">{SOURCE_REPOSITORY_URL}</a>'
+        )
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        """Re-tint ``OSPR LOGO.svg`` and update rich-text link colors (ADR 7)."""
+        self._link_color = palette.dialog_link
+        self._logo_tint = QColor(*parse_css_color_rgba(palette.logo_tint))
         self._logo_label.setPixmap(
             render_tinted_logo_pixmap(
                 logical_size=_LOGO_LOGICAL_SIZE,
                 device_pixel_ratio=self.devicePixelRatioF(),
-                tint_color=tint,
+                tint_color=self._logo_tint,
+            )
+        )
+        self._home_page_label.setText(self._format_home_page_html())
+        self._source_link_label.setText(self._format_source_link_html())
+        self._legal_notice_label.setText(self._format_legal_notice_html())
+
+    def refresh_logo(self, *, dark_mode: bool = True) -> None:
+        """Re-render the 64x64 OSPR logo tinted for dark or light dialog surfaces."""
+        palette: ThemePalette = DARK_PALETTE if dark_mode else LIGHT_PALETTE
+        self._logo_tint = QColor(*parse_css_color_rgba(palette.logo_tint))
+        self._logo_label.setPixmap(
+            render_tinted_logo_pixmap(
+                logical_size=_LOGO_LOGICAL_SIZE,
+                device_pixel_ratio=self.devicePixelRatioF(),
+                tint_color=self._logo_tint,
             )
         )
 
@@ -273,8 +327,7 @@ class AboutTab(QWidget):
         info_layout.addWidget(desc_label)
 
         self._home_page_label: QLabel = QLabel(
-            f'<b>Home Page:</b> <a href="{HOME_PAGE_URL}" '
-            f'style="color: #60a5fa; text-decoration: none;">{HOME_PAGE_URL}</a>',
+            self._format_home_page_html(),
             card,
         )
         self._home_page_label.setObjectName("aboutLinkLabel")
@@ -288,9 +341,7 @@ class AboutTab(QWidget):
         info_layout.addWidget(self._home_page_label)
 
         self._source_link_label: QLabel = QLabel(
-            f'<b>Corresponding Source:</b> <a href="{SOURCE_REPOSITORY_URL}" '
-            f'style="color: #60a5fa; text-decoration: none;">'
-            f"{SOURCE_REPOSITORY_URL}</a>",
+            self._format_source_link_html(),
             card,
         )
         self._source_link_label.setObjectName("aboutLinkLabel")
@@ -322,15 +373,7 @@ class AboutTab(QWidget):
         notice_layout.setSpacing(4)
 
         self._legal_notice_label: QLabel = QLabel(
-            f"<b>{COPYRIGHT_NOTICE}</b><br>"
-            f"Licensed under the <b>{LICENSE_NAME} ({LICENSE_SPDX_ID})</b>.<br>"
-            "This program comes with <b>ABSOLUTELY NO WARRANTY</b> (GPLv3 §§15–16). "
-            "This is free software, and you are welcome to redistribute and/or modify "
-            "it under the terms of the GNU General Public License v3.0.<br>"
-            f'Home Page: <a href="{HOME_PAGE_URL}" style="color: #60a5fa;">'
-            f"{HOME_PAGE_URL}</a> &nbsp;·&nbsp; "
-            f'Corresponding Source: <a href="{SOURCE_REPOSITORY_URL}" '
-            f'style="color: #60a5fa;">{SOURCE_REPOSITORY_URL}</a>',
+            self._format_legal_notice_html(),
             notice_card,
         )
         self._legal_notice_label.setTextFormat(Qt.TextFormat.RichText)

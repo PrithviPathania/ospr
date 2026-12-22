@@ -58,26 +58,43 @@ from ospr.overlay.screen_drawing_overlay_window import (
 )
 from ospr.settings import (
     COPYRIGHT_NOTICE,
+    DARK_PALETTE,
     DEPLOYMENT_AND_PLATFORM_TEXT,
     GPL_LEGAL_NOTICE,
     HOME_PAGE_URL,
+    LIGHT_PALETTE,
     MAX_SETTINGS_FILE_BYTES,
     PRIVACY_CONTACT,
     SETTINGS_BACKUP_SUFFIX,
     SETTINGS_SCHEMA_VERSION,
     SOURCE_REPOSITORY_URL,
+    TOOLBAR_METRICS,
+    TOOLBAR_SIZE_ORDER,
     AppSettings,
     SettingsManager,
     SettingsStore,
     ThemeMode,
     ToolbarSize,
+    build_dialog_stylesheet,
+    build_drag_handle_stylesheet,
     build_keybind_groups,
     build_privacy_and_pipa_text,
+    build_separator_stylesheet,
+    build_toolbar_button_stylesheet,
+    compute_clamped_position,
+    compute_initial_toolbar_position,
+    compute_toolbar_height,
+    compute_toolbar_width,
     format_runtime_summary,
     format_version_label,
+    get_theme_palette,
+    get_toolbar_metrics,
     get_user_config_dir,
+    is_toolbar_size_smaller,
     load_license_text,
     load_third_party_notices_text,
+    parse_css_color_rgba,
+    resolve_effective_toolbar_size,
 )
 from ospr.toolbar.tool_context_popup import compute_left_anchored_popup_position
 from ospr.tools.eraser_tool import DEFAULT_ERASER_RADIUS, EraserTool
@@ -2259,3 +2276,316 @@ class TestBundledLegalAssetsAndKeybindsInfo:
                     assert node.id not in forbidden_names, (
                         f"Forbidden name {node.id} in {py_file.name}"
                     )
+
+
+# ---------------------------------------------------------------------------
+# 12. Theme Palette, WCAG Contrast, QSS Builders & Toolbar Metrics (ADRs 7 & 8)
+# ---------------------------------------------------------------------------
+
+
+def _composite_rgb(
+    fg_css: str,
+    bg_rgb: tuple[int, int, int],
+) -> tuple[int, int, int]:
+    """Composite a CSS/QSS color onto an opaque RGB backdrop."""
+    red, green, blue, alpha = parse_css_color_rgba(fg_css)
+    ratio = alpha / 255.0
+    return (
+        round(red * ratio + bg_rgb[0] * (1.0 - ratio)),
+        round(green * ratio + bg_rgb[1] * (1.0 - ratio)),
+        round(blue * ratio + bg_rgb[2] * (1.0 - ratio)),
+    )
+
+
+def _relative_luminance(rgb: tuple[int, int, int]) -> float:
+    """Compute WCAG 2.1 relative luminance for an sRGB triple."""
+
+    def _linearize(channel: int) -> float:
+        srgb = channel / 255.0
+        return srgb / 12.92 if srgb <= 0.04045 else ((srgb + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = rgb
+    return (
+        0.2126 * _linearize(red)
+        + 0.7152 * _linearize(green)
+        + 0.0722 * _linearize(blue)
+    )
+
+
+def _contrast_ratio(
+    fg: tuple[int, int, int],
+    bg: tuple[int, int, int],
+) -> float:
+    """Compute WCAG 2.1 contrast ratio between two opaque sRGB triples."""
+    lum1 = _relative_luminance(fg)
+    lum2 = _relative_luminance(bg)
+    lighter = max(lum1, lum2)
+    darker = min(lum1, lum2)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+class TestThemePaletteAndStylesheetsHeadless:
+    """Headless tests for ADR 7 ThemePalette, contrast, parsing, and QSS builders."""
+
+    def test_theme_mode_defaults_round_trip_and_color_parser(
+        self, tmp_path: Path
+    ) -> None:
+        assert AppSettings().theme is ThemeMode.DARK
+        assert get_theme_palette(ThemeMode.DARK) is DARK_PALETTE
+        assert get_theme_palette(ThemeMode.LIGHT) is LIGHT_PALETTE
+
+        with pytest.raises(AttributeError):
+            DARK_PALETTE.button_bg = "#000000"  # type: ignore[misc]
+
+        store = SettingsStore(config_path=tmp_path / "settings.json")
+        for mode in (ThemeMode.DARK, ThemeMode.LIGHT):
+            saved = AppSettings(theme=mode)
+            assert store.save(saved) is True
+            assert store.load().theme is mode
+
+        assert parse_css_color_rgba("#fff") == (255, 255, 255, 255)
+        assert parse_css_color_rgba("#1b365d") == (27, 54, 93, 255)
+        assert parse_css_color_rgba("rgb(15, 23, 42)") == (15, 23, 42, 255)
+        assert parse_css_color_rgba("rgba(248, 250, 252, 242)") == (248, 250, 252, 242)
+        with pytest.raises(ValueError):
+            parse_css_color_rgba("rgba(300, 0, 0, 255)")
+        with pytest.raises(ValueError):
+            parse_css_color_rgba("not-a-color")
+
+    def test_dark_and_light_palettes_satisfy_wcag_aa_contrast(self) -> None:
+        for palette, backdrop in (
+            (DARK_PALETTE, (15, 23, 42)),
+            (LIGHT_PALETTE, (255, 255, 255)),
+        ):
+            btn_bg = _composite_rgb(palette.button_bg, backdrop)
+            btn_fg = _composite_rgb(palette.button_text, btn_bg)
+            assert _contrast_ratio(btn_fg, btn_bg) >= 4.5
+
+            checked_bg = _composite_rgb(palette.button_checked_bg, backdrop)
+            checked_fg = _composite_rgb(palette.button_checked_text, checked_bg)
+            assert _contrast_ratio(checked_fg, checked_bg) >= 4.5
+
+            standby_bg = _composite_rgb(palette.standby_checked_bg, backdrop)
+            standby_fg = _composite_rgb(palette.standby_checked_text, standby_bg)
+            assert _contrast_ratio(standby_fg, standby_bg) >= 4.5
+
+            hide_bg = _composite_rgb(palette.hide_all_checked_bg, backdrop)
+            hide_fg = _composite_rgb(palette.hide_all_checked_text, hide_bg)
+            assert _contrast_ratio(hide_fg, hide_bg) >= 4.5
+
+            handle_bg = _composite_rgb(palette.handle_bg, backdrop)
+            handle_fg = _composite_rgb(palette.handle_text, handle_bg)
+            assert _contrast_ratio(handle_fg, handle_bg) >= 4.5
+
+            dlg_bg = _composite_rgb(palette.dialog_bg, backdrop)
+            dlg_card = _composite_rgb(palette.dialog_card_bg, dlg_bg)
+            dlg_notice = _composite_rgb(palette.dialog_notice_bg, dlg_bg)
+            assert (
+                _contrast_ratio(_composite_rgb(palette.dialog_text, dlg_card), dlg_card)
+                >= 4.5
+            )
+            assert (
+                _contrast_ratio(
+                    _composite_rgb(palette.dialog_text_muted, dlg_card), dlg_card
+                )
+                >= 4.5
+            )
+            assert (
+                _contrast_ratio(
+                    _composite_rgb(palette.dialog_link, dlg_notice), dlg_notice
+                )
+                >= 4.5
+            )
+            assert (
+                _contrast_ratio(_composite_rgb(palette.logo_tint, dlg_bg), dlg_bg)
+                >= 4.5
+            )
+
+            warn_bg = _composite_rgb(palette.dialog_warning_bg, dlg_card)
+            warn_fg = _composite_rgb(palette.dialog_warning_text, warn_bg)
+            assert _contrast_ratio(warn_fg, warn_bg) >= 4.5
+
+            hud_bg = _composite_rgb(palette.hud_bg, backdrop)
+            hud_fg = _composite_rgb(palette.hud_text, hud_bg)
+            assert _contrast_ratio(hud_fg, hud_bg) >= 4.5
+
+            popup_bg = _composite_rgb(palette.popup_bg, backdrop)
+            popup_fg = _composite_rgb(palette.popup_text, popup_bg)
+            popup_muted = _composite_rgb(palette.popup_muted_text, popup_bg)
+            assert _contrast_ratio(popup_fg, popup_bg) >= 4.5
+            assert _contrast_ratio(popup_muted, popup_bg) >= 4.5
+
+        # Light-mode frameless toolbar border must clearly separate from pure white
+        light_border_on_white = _composite_rgb(
+            LIGHT_PALETTE.button_border, (255, 255, 255)
+        )
+        assert _contrast_ratio(light_border_on_white, (255, 255, 255)) >= 3.0
+
+    def test_qss_builders_are_distinct_balanced_and_preserve_metrics(self) -> None:
+        for size in TOOLBAR_SIZE_ORDER:
+            metrics = get_toolbar_metrics(size)
+            dark_btn_qss = build_toolbar_button_stylesheet(DARK_PALETTE, metrics)
+            light_btn_qss = build_toolbar_button_stylesheet(LIGHT_PALETTE, metrics)
+            assert dark_btn_qss != light_btn_qss
+            for qss in (dark_btn_qss, light_btn_qss):
+                assert qss.count("{") == qss.count("}")
+                assert f"border-radius: {metrics.button_border_radius}px;" in qss
+                assert f"font-size: {metrics.button_font_size}px;" in qss
+                assert "QPushButton#standbyButton:checked" in qss
+                assert "QPushButton#hideAllButton:checked" in qss
+                assert "QPushButton:checked:hover" in qss
+
+            dark_handle_qss = build_drag_handle_stylesheet(DARK_PALETTE, metrics)
+            light_handle_qss = build_drag_handle_stylesheet(LIGHT_PALETTE, metrics)
+            assert dark_handle_qss != light_handle_qss
+            for qss in (dark_handle_qss, light_handle_qss):
+                assert qss.count("{") == qss.count("}")
+                assert f"border-radius: {metrics.handle_border_radius}px;" in qss
+                assert f"font-size: {metrics.handle_font_size}px;" in qss
+
+        assert build_separator_stylesheet(DARK_PALETTE) != build_separator_stylesheet(
+            LIGHT_PALETTE
+        )
+        dark_dlg = build_dialog_stylesheet(DARK_PALETTE)
+        light_dlg = build_dialog_stylesheet(LIGHT_PALETTE)
+        assert dark_dlg != light_dlg
+        for qss in (dark_dlg, light_dlg):
+            assert qss.count("{") == qss.count("}")
+            for selector in (
+                "QDialog",
+                "QTabWidget",
+                "QTabBar",
+                "QLabel",
+                "QPushButton",
+                "QPlainTextEdit",
+                "QSlider",
+                "QCheckBox",
+                "QFrame",
+                "QScrollBar",
+                "QToolTip",
+            ):
+                assert selector in qss
+
+
+class TestToolbarSizeMetricsAndClampingHeadless:
+    """Headless tests for ADR 8 ToolbarMetrics, clamping, and height step-down."""
+
+    def test_defaults_medium_legacy_parity_and_round_trip(self, tmp_path: Path) -> None:
+        assert AppSettings().toolbar_size is ToolbarSize.MEDIUM
+        medium = get_toolbar_metrics(ToolbarSize.MEDIUM)
+        assert medium.scale == 1.00
+        assert medium.button_size == 46
+        assert medium.button_font_size == 18
+        assert medium.button_icon_size == 28
+        assert medium.button_border_radius == 8
+        assert medium.handle_height == 18
+        assert medium.handle_font_size == 12
+        assert medium.handle_icon_size == 16
+        assert medium.handle_border_radius == 6
+        assert medium.margin == 8
+        assert medium.spacing == 6
+        assert medium.separator_height == 2
+
+        # Exact ADR 8 table dimensions for 12 buttons + 2 separators (and 9+1 legacy)
+        assert compute_toolbar_height(medium, button_count=9, separator_count=1) == 510
+        assert (
+            compute_toolbar_width(TOOLBAR_METRICS[ToolbarSize.SMALL]),
+            compute_toolbar_height(TOOLBAR_METRICS[ToolbarSize.SMALL], 12, 2),
+        ) == (46, 492)
+        assert (
+            compute_toolbar_width(TOOLBAR_METRICS[ToolbarSize.MEDIUM]),
+            compute_toolbar_height(TOOLBAR_METRICS[ToolbarSize.MEDIUM], 12, 2),
+        ) == (62, 674)
+        assert (
+            compute_toolbar_width(TOOLBAR_METRICS[ToolbarSize.LARGE]),
+            compute_toolbar_height(TOOLBAR_METRICS[ToolbarSize.LARGE], 12, 2),
+        ) == (78, 854)
+        assert (
+            compute_toolbar_width(TOOLBAR_METRICS[ToolbarSize.EXTRA_LARGE]),
+            compute_toolbar_height(TOOLBAR_METRICS[ToolbarSize.EXTRA_LARGE], 12, 2),
+        ) == (92, 996)
+
+        assert is_toolbar_size_smaller(ToolbarSize.SMALL, ToolbarSize.MEDIUM) is True
+        assert is_toolbar_size_smaller(ToolbarSize.LARGE, ToolbarSize.LARGE) is False
+
+        store = SettingsStore(config_path=tmp_path / "settings.json")
+        for size in TOOLBAR_SIZE_ORDER:
+            assert store.save(AppSettings(toolbar_size=size)) is True
+            assert store.load().toolbar_size is size
+
+    def test_resolve_effective_toolbar_size_steps_down_without_dropping_below_small(
+        self,
+    ) -> None:
+        # 12 buttons + 2 separators: SMALL=492, MEDIUM=674, LARGE=854, XL=996
+        assert (
+            resolve_effective_toolbar_size(
+                ToolbarSize.EXTRA_LARGE, 12, 2, available_height=1080, margin=16
+            )
+            is ToolbarSize.EXTRA_LARGE
+        )
+        # 720p display (720 - 16 = 704 max): XL and LARGE step down to MEDIUM (674)
+        assert (
+            resolve_effective_toolbar_size(
+                ToolbarSize.EXTRA_LARGE, 12, 2, available_height=720, margin=16
+            )
+            is ToolbarSize.MEDIUM
+        )
+        assert (
+            resolve_effective_toolbar_size(
+                ToolbarSize.LARGE, 12, 2, available_height=720, margin=16
+            )
+            is ToolbarSize.MEDIUM
+        )
+        # Never steps UP above requested preference on a tall display
+        assert (
+            resolve_effective_toolbar_size(
+                ToolbarSize.SMALL, 12, 2, available_height=2160, margin=16
+            )
+            is ToolbarSize.SMALL
+        )
+        # Tiny screen floors at SMALL (never crashes or returns invalid size)
+        assert (
+            resolve_effective_toolbar_size(
+                ToolbarSize.EXTRA_LARGE, 12, 2, available_height=300, margin=16
+            )
+            is ToolbarSize.SMALL
+        )
+
+    def test_compute_clamped_position_anchors_nearest_edge_and_negative_coords(
+        self,
+    ) -> None:
+        screen = QRect(0, 0, 1920, 1080)
+
+        # Right-docked toolbar expanding from 62x622 to 92x919 grows LEFTWARD
+        right_rect = QRect(1920 - 12 - 62, 229, 62, 622)
+        new_pos = compute_clamped_position(right_rect, QSize(92, 919), screen, margin=8)
+        assert new_pos.x() + 92 == right_rect.left() + right_rect.width()
+        assert new_pos.y() >= 8
+        assert new_pos.y() + 919 <= 1080 - 8
+
+        # Left-docked toolbar expanding stays anchored to its left edge
+        left_rect = QRect(16, 229, 62, 622)
+        left_pos = compute_clamped_position(left_rect, QSize(92, 919), screen, margin=8)
+        assert left_pos.x() == 16
+
+        # Negative multi-monitor coordinate space clamps strictly inside target monitor
+        left_monitor = QRect(-1920, -1080, 1920, 1080)
+        offscreen_rect = QRect(-2100, -1200, 62, 622)
+        clamped_neg = compute_clamped_position(
+            offscreen_rect, QSize(62, 622), left_monitor, margin=8
+        )
+        assert clamped_neg.x() == -1920 + 8
+        assert clamped_neg.y() == -1080 + 8
+
+        # Initial placement respects availableGeometry taskbar inset & negative coords
+        init_pos = compute_initial_toolbar_position(
+            QSize(62, 622), QRect(-1920, 0, 1920, 1040), margin=12
+        )
+        assert init_pos.x() == -12 - 62
+        assert init_pos.y() == (1040 - 622) // 2
+
+        # Degenerate bounds smaller than widget anchors at bounds top-left safely
+        tiny_pos = compute_clamped_position(
+            QRect(100, 100, 62, 622), QSize(92, 919), QRect(50, 60, 40, 200), margin=8
+        )
+        assert tiny_pos == QPoint(50, 60)

@@ -17,7 +17,9 @@ from ospr.overlay.screen_drawing_overlay_window import (
     ScreenDrawingOverlayWindow,
 )
 from ospr.settings.manager import SettingsManager
+from ospr.settings.models import AppSettings, ToolbarSize
 from ospr.settings.settings_dialog import SettingsDialog
+from ospr.settings.theme import ThemePalette, get_theme_palette
 from ospr.toolbar.floating_toolbar_window import FloatingToolbarWindow
 from ospr.tools.drawing_tool import ToolType
 
@@ -84,12 +86,19 @@ class OsprApplication:
             settings_manager if settings_manager is not None else SettingsManager()
         )
         self._settings_dialog: SettingsDialog | None = None
+        initial_settings: AppSettings = self._settings_manager.settings
 
         self._history: UndoRedoHistory = UndoRedoHistory()
         self._screen_drawing_overlay_window: ScreenDrawingOverlayWindow = (
             ScreenDrawingOverlayWindow(history=self._history)
         )
-        self._floating_toolbar_window: FloatingToolbarWindow = FloatingToolbarWindow()
+        self._floating_toolbar_window: FloatingToolbarWindow = FloatingToolbarWindow(
+            theme=initial_settings.theme,
+            toolbar_size=initial_settings.toolbar_size,
+        )
+        self._screen_drawing_overlay_window.apply_theme(
+            get_theme_palette(initial_settings.theme)
+        )
         self._global_hotkey_listener: GlobalHotkeyListener = (
             hotkey_listener
             if hotkey_listener is not None
@@ -108,6 +117,10 @@ class OsprApplication:
         self._floating_toolbar_window.installEventFilter(self._window_stacking_filter)
 
         self._connect_windows()
+        self._settings_manager.settings_changed.connect(self._on_settings_changed)
+        self._floating_toolbar_window.effective_size_changed.connect(
+            self._on_effective_toolbar_size_changed
+        )
         self._sync_toolbar_transient_parent(ensure_handles=True)
         self._connect_hotkeys()
         self._qt_application.aboutToQuit.connect(self._on_about_to_quit)
@@ -276,12 +289,59 @@ class OsprApplication:
             self._settings_dialog = SettingsDialog(
                 settings_manager=self._settings_manager,
                 hotkey_bindings=self._global_hotkey_listener.bindings,
+                effective_toolbar_size=(
+                    self._floating_toolbar_window.effective_toolbar_size
+                ),
+            )
+        else:
+            self._settings_dialog.set_effective_toolbar_size(
+                self._floating_toolbar_window.requested_toolbar_size,
+                self._floating_toolbar_window.effective_toolbar_size,
             )
 
         self._settings_dialog.show()
         self._settings_dialog.raise_()
         self._settings_dialog.activateWindow()
         return self._settings_dialog
+
+    def _on_settings_changed(self, settings: object) -> None:
+        """Apply persisted theme and toolbar size changes live (ADRs 7 & 8)."""
+        if not isinstance(settings, AppSettings):
+            return
+        palette: ThemePalette = get_theme_palette(settings.theme)
+        theme_changed: bool = palette != self._floating_toolbar_window.current_palette
+        size_changed: bool = (
+            settings.toolbar_size
+            is not self._floating_toolbar_window.requested_toolbar_size
+        )
+        if theme_changed:
+            self._floating_toolbar_window.apply_theme(palette)
+            self._screen_drawing_overlay_window.apply_theme(palette)
+        if size_changed:
+            self._floating_toolbar_window.apply_size(settings.toolbar_size)
+        if self._settings_dialog is not None and Shiboken.isValid(
+            self._settings_dialog
+        ):
+            if theme_changed or self._settings_dialog.current_palette != palette:
+                self._settings_dialog.apply_theme(palette)
+            self._settings_dialog.set_effective_toolbar_size(
+                self._floating_toolbar_window.requested_toolbar_size,
+                self._floating_toolbar_window.effective_toolbar_size,
+            )
+
+    def _on_effective_toolbar_size_changed(
+        self,
+        requested: object,
+        effective: object,
+    ) -> None:
+        """Forward display-clamped effective toolbar size to SettingsDialog if open."""
+        if (
+            isinstance(requested, ToolbarSize)
+            and isinstance(effective, ToolbarSize)
+            and self._settings_dialog is not None
+            and Shiboken.isValid(self._settings_dialog)
+        ):
+            self._settings_dialog.set_effective_toolbar_size(requested, effective)
 
     def _close_settings_dialog(self) -> None:
         """Close the lazily instantiated SettingsDialog cleanly if it exists."""

@@ -203,6 +203,21 @@ class FullscreenCrosshairTool(DrawingTool):
         """Return the current alpha channel of the scaled crosshair preview band."""
         return self._scaled_preview_color.alpha()
 
+    @property
+    def hud_bg_color(self) -> QColor:
+        """Return the current zoom HUD badge background QColor."""
+        return QColor(self._hud_bg_color)
+
+    @property
+    def hud_text_color(self) -> QColor:
+        """Return the current zoom HUD badge text QColor."""
+        return QColor(self._hud_text_color)
+
+    @property
+    def hud_border_color(self) -> QColor:
+        """Return the current zoom HUD badge border QColor."""
+        return QColor(self._hud_border_color)
+
     def set_opacity(self, opacity_percent: int) -> None:
         """Scale passive guide and zoomed preview band alphas proportionally to ``opacity_percent``.
 

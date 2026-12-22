@@ -57,7 +57,7 @@ We will introduce a persisted **Dark / Light mode toggle** backed by a centraliz
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

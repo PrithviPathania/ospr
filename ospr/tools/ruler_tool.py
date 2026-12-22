@@ -95,6 +95,9 @@ class RulerTool(DrawingTool):
             Qt.PenStyle.DashLine,
         )
         self._hud_font: QFont = QFont("Segoe UI", 9, QFont.Weight.Bold)
+        self._hud_bg_color: QColor = QColor(17, 24, 39, 220)
+        self._hud_text_color: QColor = QColor(255, 255, 255, 255)
+        self._hud_border_color: QColor = QColor(14, 165, 233, 0)
 
     @property
     def is_dragging(self) -> bool:
@@ -155,6 +158,35 @@ class RulerTool(DrawingTool):
     def pending_wheel_delta(self) -> int:
         """Return the accumulated unconsumed vertical wheel angle delta."""
         return self._size_controller.pending_wheel_delta
+
+    @property
+    def hud_bg_color(self) -> QColor:
+        """Return the current measurement HUD background QColor."""
+        return QColor(self._hud_bg_color)
+
+    @property
+    def hud_text_color(self) -> QColor:
+        """Return the current measurement HUD text QColor."""
+        return QColor(self._hud_text_color)
+
+    @property
+    def hud_border_color(self) -> QColor:
+        """Return the current measurement HUD border QColor."""
+        return QColor(self._hud_border_color)
+
+    def set_hud_colors(
+        self,
+        bg: QColor | None = None,
+        text: QColor | None = None,
+        border: QColor | None = None,
+    ) -> None:
+        """Update themed measurement HUD pill colors (ADR 7 theme toggles)."""
+        if bg is not None:
+            self._hud_bg_color = QColor(bg)
+        if text is not None:
+            self._hud_text_color = QColor(text)
+        if border is not None:
+            self._hud_border_color = QColor(border)
 
     def _handle_line_width_changed(self, new_width: int) -> None:
         """Sync ``_pen_ruler`` width and notify external listeners."""
@@ -526,9 +558,12 @@ class RulerTool(DrawingTool):
         painter.setFont(self._hud_font)
         pill_rect: QRect = self._compute_hud_rect(hud_text, painter.fontMetrics())
 
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(17, 24, 39, 220))
+        if self._hud_border_color.alpha() > 0:
+            painter.setPen(QPen(self._hud_border_color, 1))
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._hud_bg_color)
         painter.drawRoundedRect(pill_rect, 5, 5)
 
-        painter.setPen(QColor(255, 255, 255))
+        painter.setPen(self._hud_text_color)
         painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, hud_text)

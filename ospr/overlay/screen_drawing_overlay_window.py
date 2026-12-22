@@ -39,6 +39,7 @@ from ospr.models.freehand_stroke import FreehandStroke
 from ospr.models.fullscreen_crosshair_stroke import FullscreenCrosshairStroke
 from ospr.models.straight_line_stroke import StraightLineStroke
 from ospr.models.stroke import DEFAULT_STROKE_LINE_WIDTH, Stroke
+from ospr.settings.theme import ThemePalette, parse_css_color_rgba
 from ospr.tools.drawing_tool import ToolType
 from ospr.tools.eraser_tool import DEFAULT_ERASER_RADIUS, EraserTool
 from ospr.tools.fullscreen_crosshair_tool import (
@@ -611,6 +612,36 @@ class ScreenDrawingOverlayWindow(QWidget):
         ]
         if changed_strokes:
             self._repaint_strokes(changed_strokes)
+
+    def apply_theme(self, palette: ThemePalette) -> None:
+        """Apply chrome HUD colors without touching canvas stroke pens or hit-testing.
+
+        Strictly preserves ``_pen_freehand``, ``_pen_straight``, ``_pen_ruler``,
+        ``_pen_crosshair``, passive/guide pens, eraser rings, ``paintEvent()``'s
+        ``QColor(0, 0, 0, 1)`` hit-test fill, and ``UndoRedoHistory`` (ADR 7).
+        """
+        hud_bg: QColor = QColor(*parse_css_color_rgba(palette.hud_bg))
+        hud_text: QColor = QColor(*parse_css_color_rgba(palette.hud_text))
+        hud_border: QColor = QColor(*parse_css_color_rgba(palette.hud_border))
+
+        self._ruler_tool.set_hud_colors(
+            bg=hud_bg,
+            text=hud_text,
+            border=hud_border,
+        )
+        self._crosshair_tool.set_hud_colors(
+            bg=hud_bg,
+            text=hud_text,
+            border=hud_border,
+        )
+
+        if self._mode is OverlayMode.INTERACTIVE:
+            if self._ruler_tool.is_dragging:
+                self._update_dirty_rect(self._ruler_tool.preview_dirty_rect())
+            if self._crosshair_tool.is_zoomed:
+                self._update_dirty_rect(
+                    self._crosshair_tool.hud_dirty_rect(_DIRTY_RECT_PADDING)
+                )
 
     def set_hide_all(self, hidden: bool) -> None:
         """Set the global Hide All Markings flag without overwriting category flags."""

@@ -74,7 +74,7 @@ We will introduce a persisted **Toolbar Size** setting with four discrete intege
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

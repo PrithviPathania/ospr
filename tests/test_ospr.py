@@ -15,6 +15,7 @@ import pytest
 from pynput import keyboard
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QUrl
 from PySide6.QtGui import (
+    QColor,
     QDesktopServices,
     QIcon,
     QImage,
@@ -48,8 +49,11 @@ from ospr.overlay import (
     ScreenDrawingOverlayWindow,
 )
 from ospr.settings import (
+    DARK_PALETTE,
     HOME_PAGE_URL,
+    LIGHT_PALETTE,
     SOURCE_REPOSITORY_URL,
+    TOOLBAR_SIZE_ORDER,
     AboutTab,
     AppSettings,
     SettingsDialog,
@@ -57,6 +61,9 @@ from ospr.settings import (
     SettingsStore,
     ThemeMode,
     ToolbarSize,
+    get_theme_palette,
+    get_toolbar_metrics,
+    parse_css_color_rgba,
     render_tinted_logo_pixmap,
 )
 from ospr.toolbar import FloatingToolbarWindow, SectionEraserPopup, ToolContextPopup
@@ -1031,7 +1038,9 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
         self.assertIs(item5.widget(), toolbar.eraser_button)
         self.assertIs(item6.widget(), toolbar.section_eraser_button)
 
-        # Preserves toolbar dragging behavior
+        # Preserves toolbar dragging behavior (start away from right screen edge so
+        # mouseReleaseEvent clamping leaves interior drags undisturbed)
+        toolbar.move(QPoint(200, 120))
         initial_pos = toolbar.pos()
         press_global = QPointF(initial_pos.x() + 20, initial_pos.y() + 10)
         move_global = QPointF(initial_pos.x() + 70, initial_pos.y() + 45)
@@ -2833,6 +2842,376 @@ class TestSettingsDialogAndAboutIntegration(OsprTestCase):
             self.assertEqual(last_window_closed_events, [])
             self.assertTrue(toolbar.isVisible())
             self.assertTrue(overlay.isVisible())
+
+
+class TestThemeAndToolbarSizeIntegration(OsprTestCase):
+    """GUI & integration tests for ADR 7 theming and ADR 8 toolbar resizing."""
+
+    def _create_app(
+        self,
+        *,
+        initial_settings: AppSettings | None = None,
+    ) -> tuple[OsprApplication, Path]:
+        hotkey_listener = GlobalHotkeyListener(listener_factory=_FakeDaemonListener)
+        settings_manager, config_dir = self._create_isolated_settings_manager()
+        if initial_settings is not None:
+            settings_manager.update(
+                theme=initial_settings.theme,
+                toolbar_size=initial_settings.toolbar_size,
+            )
+        app = OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+        )
+        self.addCleanup(app._close_settings_dialog)
+        self.addCleanup(app.floating_toolbar_window.close)
+        self.addCleanup(app.screen_drawing_overlay_window.close)
+        return app, config_dir
+
+    @staticmethod
+    def _first_opaque_pixel_rgb(image: QImage) -> tuple[int, int, int]:
+        for y in range(image.height()):
+            for x in range(image.width()):
+                color = image.pixelColor(x, y)
+                if color.alpha() >= 200:
+                    return (color.red(), color.green(), color.blue())
+        raise AssertionError("Expected at least one opaque pixel in rendered SVG.")
+
+    def test_startup_applies_persisted_theme_and_size_without_global_stylesheet(
+        self,
+    ) -> None:
+        app, _ = self._create_app(
+            initial_settings=AppSettings(
+                theme=ThemeMode.LIGHT,
+                toolbar_size=ToolbarSize.LARGE,
+            )
+        )
+        toolbar = app.floating_toolbar_window
+        overlay = app.screen_drawing_overlay_window
+
+        self.assertEqual(self.qt_app.styleSheet(), "")
+        self.assertEqual(toolbar.current_palette, LIGHT_PALETTE)
+        self.assertEqual(toolbar.requested_toolbar_size, ToolbarSize.LARGE)
+        self.assertEqual(
+            overlay.ruler_tool.hud_bg_color.getRgb(),
+            parse_css_color_rgba(LIGHT_PALETTE.hud_bg),
+        )
+        self.assertEqual(
+            overlay.crosshair_tool.hud_bg_color.getRgb(),
+            parse_css_color_rgba(LIGHT_PALETTE.hud_bg),
+        )
+
+    def test_live_theme_toggle_updates_icons_popups_huds_about_and_isolates_canvas(
+        self,
+    ) -> None:
+        app, _ = self._create_app()
+        toolbar = app.floating_toolbar_window
+        overlay = app.screen_drawing_overlay_window
+        dialog = app.open_settings_dialog()
+        self.qt_app.processEvents()
+
+        # Seed canvas stroke and snapshot invariant pens/geometry/history
+        overlay.history.add_stroke(
+            StraightLineStroke(start_point=QPoint(10, 20), end_point=QPoint(110, 20))
+        )
+        pen_freehand_before = overlay._pen_freehand.color().getRgb()
+        pen_straight_before = overlay._pen_straight.color().getRgb()
+        pen_ruler_before = overlay._pen_ruler.color().getRgb()
+        pen_crosshair_before = overlay._pen_crosshair.color().getRgb()
+        ruler_pen_before = overlay.ruler_tool._pen_ruler.color().getRgb()
+        ruler_guide_before = overlay.ruler_tool._pen_guide.color().getRgb()
+        crosshair_guide_before = (
+            overlay.crosshair_tool._pen_passive_guide.color().getRgb()
+        )
+        eraser_pen_before = overlay.eraser_tool._pen_cursor_ring.color().getRgb()
+        overlay_geo_before = overlay.geometry()
+        ruler_dpr_before = overlay.ruler_tool.device_pixel_ratio
+        eraser_radius_before = overlay.eraser_tool.radius
+        section_radius_before = overlay.section_eraser_radius
+        dark_logo_rgb = self._first_opaque_pixel_rgb(
+            dialog.about_tab.logo_label.pixmap().toImage()
+        )
+        dark_btn_rgb = self._first_opaque_pixel_rgb(
+            toolbar.settings_button.icon()
+            .pixmap(QSize(28, 28), QIcon.Mode.Normal, QIcon.State.Off)
+            .toImage()
+        )
+        dark_handle_rgb = self._first_opaque_pixel_rgb(
+            toolbar.drag_handle.pixmap().toImage()
+        )
+        dark_eye_open_rgb = self._first_opaque_pixel_rgb(
+            toolbar.hide_all_button.icon()
+            .pixmap(QSize(28, 28), QIcon.Mode.Normal, QIcon.State.Off)
+            .toImage()
+        )
+        dark_popup_qss = toolbar.crosshair_context_popup._container.styleSheet()
+        dark_section_popup_qss = (
+            toolbar.section_eraser_context_popup._container.styleSheet()
+        )
+
+        # Toggle to LIGHT mode live
+        dialog.theme_buttons[ThemeMode.LIGHT].click()
+        self.qt_app.processEvents()
+
+        self.assertEqual(app.settings_manager.settings.theme, ThemeMode.LIGHT)
+        self.assertEqual(self.qt_app.styleSheet(), "")
+        self.assertEqual(toolbar.current_palette, LIGHT_PALETTE)
+        self.assertEqual(dialog.current_palette, LIGHT_PALETTE)
+
+        # All monochrome SVG icons (buttons, eye open/closed, drag handle) re-tinted
+        light_btn_rgb = self._first_opaque_pixel_rgb(
+            toolbar.settings_button.icon()
+            .pixmap(QSize(28, 28), QIcon.Mode.Normal, QIcon.State.Off)
+            .toImage()
+        )
+        light_handle_rgb = self._first_opaque_pixel_rgb(
+            toolbar.drag_handle.pixmap().toImage()
+        )
+        light_eye_open_rgb = self._first_opaque_pixel_rgb(
+            toolbar.hide_all_button.icon()
+            .pixmap(QSize(28, 28), QIcon.Mode.Normal, QIcon.State.Off)
+            .toImage()
+        )
+        self.assertNotEqual(dark_btn_rgb, light_btn_rgb)
+        self.assertNotEqual(dark_handle_rgb, light_handle_rgb)
+        self.assertNotEqual(dark_eye_open_rgb, light_eye_open_rgb)
+
+        # Checked state and Hide All eye-closed icon remain high-contrast white
+        toolbar.set_visibility_state(MarkingVisibilityState(hide_all=True))
+        eye_closed_checked_rgb = self._first_opaque_pixel_rgb(
+            toolbar.hide_all_button.icon()
+            .pixmap(QSize(28, 28), QIcon.Mode.Normal, QIcon.State.On)
+            .toImage()
+        )
+        self.assertEqual(eye_closed_checked_rgb, (255, 255, 255))
+
+        # All 4 flyout popups received Light theme QSS
+        self.assertNotEqual(
+            dark_popup_qss,
+            toolbar.crosshair_context_popup._container.styleSheet(),
+        )
+        self.assertNotEqual(
+            dark_section_popup_qss,
+            toolbar.section_eraser_context_popup._container.styleSheet(),
+        )
+        self.assertIn(
+            LIGHT_PALETTE.popup_bg,
+            toolbar.draw_context_popup._container.styleSheet(),
+        )
+        self.assertIn(
+            LIGHT_PALETTE.popup_bg,
+            toolbar.ruler_context_popup._container.styleSheet(),
+        )
+
+        # Separators updated
+        for sep in toolbar.separators:
+            self.assertIn(LIGHT_PALETTE.separator_color, sep.styleSheet())
+
+        # RulerTool & FullscreenCrosshairTool HUD colors updated + renderable
+        self.assertEqual(
+            overlay.ruler_tool.hud_bg_color.getRgb(),
+            parse_css_color_rgba(LIGHT_PALETTE.hud_bg),
+        )
+        self.assertEqual(
+            overlay.ruler_tool.hud_text_color.getRgb(),
+            parse_css_color_rgba(LIGHT_PALETTE.hud_text),
+        )
+        self.assertEqual(
+            overlay.crosshair_tool.hud_bg_color.getRgb(),
+            parse_css_color_rgba(LIGHT_PALETTE.hud_bg),
+        )
+        self.assertEqual(
+            overlay.crosshair_tool.hud_text_color.getRgb(),
+            parse_css_color_rgba(LIGHT_PALETTE.hud_text),
+        )
+
+        # AboutTab logo re-tinted and rich-text link color switched to WCAG Light link
+        light_logo_rgb = self._first_opaque_pixel_rgb(
+            dialog.about_tab.logo_label.pixmap().toImage()
+        )
+        self.assertNotEqual(dark_logo_rgb, light_logo_rgb)
+        self.assertEqual(
+            light_logo_rgb, parse_css_color_rgba(LIGHT_PALETTE.logo_tint)[:3]
+        )
+        self.assertIn(
+            LIGHT_PALETTE.dialog_link, dialog.about_tab.home_page_label.text()
+        )
+        self.assertIn(
+            LIGHT_PALETTE.dialog_link, dialog.about_tab.source_link_label.text()
+        )
+
+        # Strictly untouched canvas pens, overlay geometry, DPR, radii, and history
+        self.assertEqual(overlay._pen_freehand.color().getRgb(), pen_freehand_before)
+        self.assertEqual(overlay._pen_straight.color().getRgb(), pen_straight_before)
+        self.assertEqual(overlay._pen_ruler.color().getRgb(), pen_ruler_before)
+        self.assertEqual(overlay._pen_crosshair.color().getRgb(), pen_crosshair_before)
+        self.assertEqual(
+            overlay.ruler_tool._pen_ruler.color().getRgb(), ruler_pen_before
+        )
+        self.assertEqual(
+            overlay.ruler_tool._pen_guide.color().getRgb(), ruler_guide_before
+        )
+        self.assertEqual(
+            overlay.crosshair_tool._pen_passive_guide.color().getRgb(),
+            crosshair_guide_before,
+        )
+        self.assertEqual(
+            overlay.eraser_tool._pen_cursor_ring.color().getRgb(), eraser_pen_before
+        )
+        self.assertEqual(overlay.geometry(), overlay_geo_before)
+        self.assertEqual(overlay.ruler_tool.device_pixel_ratio, ruler_dpr_before)
+        self.assertEqual(overlay.eraser_tool.radius, eraser_radius_before)
+        self.assertEqual(overlay.section_eraser_radius, section_radius_before)
+        self.assertEqual(len(overlay.history.strokes), 1)
+        self.assertTrue(overlay.history.can_undo)
+
+    def test_theme_and_size_compose_without_clobbering_and_dismiss_popup_on_resize(
+        self,
+    ) -> None:
+        app, _ = self._create_app()
+        toolbar = app.floating_toolbar_window
+        toolbar.show()
+        self.qt_app.processEvents()
+
+        # Resize using apply_size across all presets (including shrinking back down)
+        for target_size in (
+            ToolbarSize.SMALL,
+            ToolbarSize.EXTRA_LARGE,
+            ToolbarSize.MEDIUM,
+        ):
+            toolbar.apply_size(target_size)
+            self.qt_app.processEvents()
+            metrics = get_toolbar_metrics(toolbar.effective_toolbar_size)
+            self.assertEqual(
+                toolbar.draw_button.size(),
+                QSize(metrics.button_size, metrics.button_size),
+            )
+            self.assertEqual(
+                toolbar.draw_button.iconSize(),
+                QSize(metrics.button_icon_size, metrics.button_icon_size),
+            )
+            self.assertEqual(
+                toolbar.drag_handle.size(),
+                QSize(metrics.button_size, metrics.handle_height),
+            )
+            self.assertEqual(toolbar.size(), toolbar.sizeHint())
+
+        # Resize to SMALL, then toggle theme -> size metrics stay SMALL
+        toolbar.apply_size(ToolbarSize.SMALL)
+        toolbar.apply_theme(LIGHT_PALETTE)
+        self.qt_app.processEvents()
+        small_metrics = get_toolbar_metrics(ToolbarSize.SMALL)
+        self.assertEqual(toolbar.draw_button.size(), QSize(34, 34))
+        self.assertIn(
+            f"border-radius: {small_metrics.button_border_radius}px;",
+            toolbar.draw_button.styleSheet(),
+        )
+        self.assertIn(LIGHT_PALETTE.button_bg, toolbar.draw_button.styleSheet())
+
+        # Resize to MEDIUM after Light theme -> Light colors stay intact
+        toolbar.apply_size(ToolbarSize.MEDIUM)
+        self.qt_app.processEvents()
+        self.assertEqual(toolbar.draw_button.size(), QSize(46, 46))
+        self.assertIn(LIGHT_PALETTE.button_bg, toolbar.draw_button.styleSheet())
+
+        # Theme-only toggle keeps open flyout popup open; size change dismisses it
+        popup = toolbar.crosshair_context_popup
+        popup.show_anchored_to(toolbar.crosshair_button, toolbar)
+        self.qt_app.processEvents()
+        self.assertTrue(popup.isVisible())
+        toolbar.apply_theme(DARK_PALETTE)
+        self.qt_app.processEvents()
+        self.assertTrue(popup.isVisible())
+        toolbar.apply_size(ToolbarSize.SMALL)
+        self.qt_app.processEvents()
+        self.assertFalse(popup.isVisible())
+
+    def test_constrained_height_step_down_hint_reset_and_edge_drag_clamping(
+        self,
+    ) -> None:
+        app, _ = self._create_app()
+        toolbar = app.floating_toolbar_window
+        dialog = app.open_settings_dialog()
+        toolbar.show()
+        self.qt_app.processEvents()
+
+        # Simulate a constrained 720p logical-height display (availableGeometry = 680 px)
+        short_bounds = QRect(0, 0, 1280, 680)
+        with patch.object(
+            toolbar, "_available_bounds_for_screen", return_value=short_bounds
+        ):
+            dialog.toolbar_size_buttons[ToolbarSize.EXTRA_LARGE].click()
+            self.qt_app.processEvents()
+
+            # Requested preference persists as EXTRA_LARGE while effective steps down
+            self.assertEqual(
+                app.settings_manager.settings.toolbar_size, ToolbarSize.EXTRA_LARGE
+            )
+            self.assertEqual(toolbar.requested_toolbar_size, ToolbarSize.EXTRA_LARGE)
+            self.assertEqual(toolbar.effective_toolbar_size, ToolbarSize.MEDIUM)
+            self.assertTrue(dialog.size_clamp_note_label.isVisible())
+            self.assertIn("Medium", dialog.size_clamp_note_label.text())
+
+            # Dragging past the screen edge clamps cleanly back inside on mouse release
+            toolbar.move(QPoint(1250, 500))
+            toolbar.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(10, 10),
+                    QPointF(1260, 510),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            toolbar.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    QPointF(10, 10),
+                    QPointF(1260, 510),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.assertLessEqual(
+                toolbar.x() + toolbar.width(), short_bounds.right() + 1
+            )
+            self.assertLessEqual(
+                toolbar.y() + toolbar.height(), short_bounds.bottom() + 1
+            )
+
+            # Reset to Defaults restores DARK + MEDIUM live and hides the clamp note
+            dialog.theme_buttons[ThemeMode.LIGHT].click()
+            self.qt_app.processEvents()
+            dialog.reset_defaults_button.click()
+            self.qt_app.processEvents()
+
+            self.assertEqual(app.settings_manager.settings, AppSettings())
+            self.assertEqual(toolbar.current_palette, get_theme_palette(ThemeMode.DARK))
+            self.assertEqual(toolbar.requested_toolbar_size, ToolbarSize.MEDIUM)
+            self.assertEqual(toolbar.effective_toolbar_size, ToolbarSize.MEDIUM)
+            self.assertFalse(dialog.size_clamp_note_label.isVisible())
+            self.assertEqual(dialog.theme_value_label.text(), "Dark")
+            self.assertIn("Medium", dialog.toolbar_size_value_label.text())
+
+        # Ensure every preset enum is accounted for
+        self.assertEqual(len(TOOLBAR_SIZE_ORDER), 4)
+
+    def test_ruler_tool_set_hud_colors_positional_and_keyword(self) -> None:
+        tool = RulerTool()
+        tool.set_hud_colors(
+            QColor(248, 250, 252, 240),
+            QColor(15, 23, 42, 255),
+            QColor(109, 40, 217, 215),
+        )
+        self.assertEqual(tool.hud_bg_color, QColor(248, 250, 252, 240))
+        self.assertEqual(tool.hud_text_color, QColor(15, 23, 42, 255))
+        self.assertEqual(tool.hud_border_color, QColor(109, 40, 217, 215))
+
+        tool.set_hud_colors(text=QColor(255, 255, 255, 255))
+        self.assertEqual(tool.hud_text_color, QColor(255, 255, 255, 255))
+        self.assertEqual(tool.hud_bg_color, QColor(248, 250, 252, 240))
 
 
 if __name__ == "__main__":
