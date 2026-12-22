@@ -33,6 +33,7 @@ from ospr.history import (
 from ospr.hotkeys import GlobalHotkeyListener, HotkeyBindings
 from ospr.models import (
     AxisAlignedRulerStroke,
+    CrosshairSegmentStroke,
     FreehandStroke,
     FullscreenCrosshairStroke,
     StraightLineStroke,
@@ -43,12 +44,14 @@ from ospr.overlay import (
     OverlayMode,
     ScreenDrawingOverlayWindow,
 )
-from ospr.toolbar import FloatingToolbarWindow, ToolContextPopup
+from ospr.toolbar import FloatingToolbarWindow, SectionEraserPopup, ToolContextPopup
 from ospr.tools import (
+    DEFAULT_SECTION_ERASER_RADIUS,
     EraserTool,
     FullscreenCrosshairTool,
     RulerMeasurement,
     RulerTool,
+    SectionEraserTool,
     ToolType,
 )
 
@@ -265,14 +268,22 @@ class TestCrosshairCtrlScrollZoom(OsprTestCase):
         self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
         self.assertEqual(overlay.crosshair_tool.line_width, 2)
 
-        # 2. Other active tools (DRAW, RULER, ERASER) -> ignored
-        for other_tool in (ToolType.DRAW, ToolType.RULER, ToolType.ERASER):
+        # 2. Other active tools (DRAW, RULER, ERASER, SECTION_ERASER) -> ignored
+        for other_tool in (
+            ToolType.DRAW,
+            ToolType.RULER,
+            ToolType.ERASER,
+            ToolType.SECTION_ERASER,
+        ):
             overlay.set_active_tool(other_tool)
             ev_other = _make_wheel_event(QPointF(200, 150), 120)
             ev_other.ignore()
             overlay.wheelEvent(ev_other)
             self.assertFalse(ev_other.isAccepted())
             self.assertEqual(overlay.crosshair_tool.zoom_factor, 1.0)
+            self.assertEqual(
+                overlay.section_eraser_radius, DEFAULT_SECTION_ERASER_RADIUS
+            )
 
         # 3. CROSSHAIR without Ctrl modifier -> ignored
         overlay.set_active_tool(ToolType.CROSSHAIR)
@@ -870,13 +881,14 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
 class TestFloatingToolbarSvgIcons(OsprTestCase):
     """Tests for SVG toolbar icons, transparency, sizing, accessibility, and dragging."""
 
-    def test_all_eleven_svg_assets_resolve_and_render_transparently(self) -> None:
+    def test_all_twelve_svg_assets_resolve_and_render_transparently(self) -> None:
         expected_svgs: tuple[str, ...] = (
             "dotsDragHandle.svg",
             "pointer.svg",
             "draw.svg",
             "ruler.svg",
             "crosshair.svg",
+            "eraserFull.svg",
             "eraser.svg",
             "eye.svg",
             "eyeClosed.svg",
@@ -885,6 +897,7 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
             "clear.svg",
         )
         assets_dir = files("ospr").joinpath("assets")
+        rendered_by_name: dict[str, QImage] = {}
         for filename in expected_svgs:
             resource = assets_dir.joinpath(filename)
             self.assertTrue(resource.is_file(), f"Missing asset: {filename}")
@@ -906,6 +919,13 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
                     if rendered.pixelColor(x, y).alpha() > 0
                 )
                 self.assertGreater(non_transparent, 0, f"Blank SVG render: {filename}")
+                rendered_by_name[filename] = rendered
+
+        # Full-stroke eraser icon (with 3 stars) must render distinctly from section eraser icon
+        self.assertNotEqual(
+            rendered_by_name["eraserFull.svg"],
+            rendered_by_name["eraser.svg"],
+        )
 
     def test_toolbar_buttons_and_drag_handle_preserve_layout_labels_and_dragging(
         self,
@@ -929,13 +949,14 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
         handle_image = handle_pixmap.toImage()
         self.assertEqual(handle_image.pixelColor(0, 0).alpha(), 0)
 
-        # All 9 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
+        # All 10 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
         expected_buttons = (
             (toolbar.standby_button, "Pointer / Standby", "Standby"),
             (toolbar.draw_button, "Draw", "F1"),
             (toolbar.ruler_button, "Ruler", "F2"),
             (toolbar.crosshair_button, "Crosshair", "F4"),
-            (toolbar.eraser_button, "Eraser", "Eraser"),
+            (toolbar.eraser_button, "Eraser", "Whole Stroke"),
+            (toolbar.section_eraser_button, "Section Eraser", "Section Eraser"),
             (toolbar.hide_all_button, "Hide All Markings", "F5"),
             (toolbar.undo_button, "Undo", "Undo"),
             (toolbar.redo_button, "Redo", "Redo"),
@@ -949,19 +970,31 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
             self.assertEqual(button.accessibleName(), accessible_name)
             self.assertIn(tooltip_fragment, button.toolTip())
 
-        # Verify standby_button sits directly below drag_handle and above draw_button
+        # Whole-stroke and section eraser buttons display distinct icons
+        self.assertNotEqual(
+            toolbar.eraser_button.icon().pixmap(QSize(28, 28)).toImage(),
+            toolbar.section_eraser_button.icon().pixmap(QSize(28, 28)).toImage(),
+        )
+
+        # Verify standby_button sits directly below drag_handle and section_eraser below eraser
         layout = toolbar.layout()
         self.assertIsNotNone(layout)
         assert layout is not None
         item0 = layout.itemAt(0)
         item1 = layout.itemAt(1)
         item2 = layout.itemAt(2)
+        item5 = layout.itemAt(5)
+        item6 = layout.itemAt(6)
         assert item0 is not None
         assert item1 is not None
         assert item2 is not None
+        assert item5 is not None
+        assert item6 is not None
         self.assertIs(item0.widget(), toolbar.drag_handle)
         self.assertIs(item1.widget(), toolbar.standby_button)
         self.assertIs(item2.widget(), toolbar.draw_button)
+        self.assertIs(item5.widget(), toolbar.eraser_button)
+        self.assertIs(item6.widget(), toolbar.section_eraser_button)
 
         # Preserves toolbar dragging behavior
         initial_pos = toolbar.pos()
@@ -1037,6 +1070,7 @@ class TestToolbarDeselectionAndZOrder(OsprTestCase):
             (ToolType.RULER, toolbar.ruler_button),
             (ToolType.CROSSHAIR, toolbar.crosshair_button),
             (ToolType.ERASER, toolbar.eraser_button),
+            (ToolType.SECTION_ERASER, toolbar.section_eraser_button),
         )
         for tool_type, button in tool_button_pairs:
             # First click activates tool, enters INTERACTIVE, unchecks standby_button
@@ -1778,6 +1812,251 @@ class TestSingleScreenCrosshairBounds(OsprTestCase):
             self.assertEqual(img_hidden.pixelColor(50, 50).alpha(), 0)
             self.assertEqual(img_hidden.pixelColor(200, 150).alpha(), 0)
             self.assertEqual(img_hidden.pixelColor(400, 150).alpha(), 0)
+
+
+class TestSectionEraserIntegration(OsprTestCase):
+    """GUI and integration tests for ADR 4 section eraser, slider popup, and Alt+Right-Drag."""
+
+    def _create_app(self) -> OsprApplication:
+        hotkey_listener = GlobalHotkeyListener(
+            listener_factory=lambda **kw: _FakeDaemonListener(**kw)
+        )
+        return OsprApplication(hotkey_listener=hotkey_listener)
+
+    def test_slider_popup_wheel_and_alt_right_drag_stay_in_sync(self) -> None:
+        app = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        self.addCleanup(toolbar.close)
+        self.addCleanup(overlay.close)
+
+        toolbar.move(420, 120)
+        toolbar.show()
+        overlay.resize(400, 300)
+        self.qt_app.processEvents()
+
+        # Right-clicking section_eraser_button opens left-anchored SectionEraserPopup
+        toolbar.section_eraser_button.customContextMenuRequested.emit(QPoint(10, 10))
+        self.qt_app.processEvents()
+        popup: SectionEraserPopup = toolbar.section_eraser_context_popup
+        self.assertTrue(popup.isVisible())
+        self.assertIsNone(toolbar.active_tool)
+        self.assertEqual(popup.radius_slider.value(), 12)
+        self.assertEqual(popup.radius_value_label.text(), "12 px")
+        self.assertEqual(popup.radius_slider.accessibleName(), "Section Eraser Radius")
+        self.assertLessEqual(
+            popup.frameGeometry().right(), toolbar.frameGeometry().left()
+        )
+
+        # Slider updates overlay radius and preview ring immediately
+        popup.radius_slider.setValue(36)
+        self.assertEqual(overlay.section_eraser_radius, 36.0)
+        self.assertEqual(popup.radius_value_label.text(), "36 px")
+        popup.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier
+            )
+        )
+        self.assertFalse(popup.isVisible())
+
+        # Activate section eraser and scroll without Ctrl -> adjusts +/- 2 px & syncs slider
+        toolbar.section_eraser_button.click()
+        self.assertEqual(overlay.active_tool, ToolType.SECTION_ERASER)
+        ev_up = _make_wheel_event(
+            QPointF(200, 150), 240, modifiers=Qt.KeyboardModifier.NoModifier
+        )
+        ev_up.ignore()
+        overlay.wheelEvent(ev_up)
+        self.assertTrue(ev_up.isAccepted())
+        self.assertEqual(overlay.section_eraser_radius, 40.0)
+        self.assertEqual(popup.radius_slider.value(), 40)
+        self.assertEqual(popup.radius_value_label.text(), "40 px")
+
+        ev_down = _make_wheel_event(
+            QPointF(200, 150), -120, modifiers=Qt.KeyboardModifier.NoModifier
+        )
+        overlay.wheelEvent(ev_down)
+        self.assertEqual(overlay.section_eraser_radius, 38.0)
+        self.assertEqual(popup.radius_slider.value(), 38)
+
+        # Alt + Right-Click drag enlarges outward, shrinks inward, never erases strokes
+        line = StraightLineStroke(QPoint(50, 150), QPoint(350, 150))
+        app.history.add_stroke(line)
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(200, 150),
+                QPointF(200, 150),
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.AltModifier,
+            )
+        )
+        self.assertTrue(overlay.section_eraser_tool.is_resizing_radius)
+        overlay.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(230, 150),
+                QPointF(230, 150),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.AltModifier,
+            )
+        )
+        self.assertEqual(overlay.section_eraser_radius, 68.0)
+        self.assertEqual(popup.radius_slider.value(), 68)
+        overlay.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(190, 150),
+                QPointF(190, 150),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.AltModifier,
+            )
+        )
+        self.assertEqual(overlay.section_eraser_radius, 28.0)
+        self.assertEqual(popup.radius_slider.value(), 28)
+
+        # Stroke was NOT erased during Alt+Right-Drag
+        self.assertEqual(app.history.strokes, (line,))
+
+        # Escape cancels resize and restores radius from before Alt+Right-Press (38.0)
+        overlay.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier
+            )
+        )
+        self.assertFalse(overlay.section_eraser_tool.is_resizing_radius)
+        self.assertEqual(overlay.section_eraser_radius, 38.0)
+        self.assertEqual(popup.radius_slider.value(), 38)
+
+        # Normal Alt+Right-Drag release keeps resized radius
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(200, 150),
+                QPointF(200, 150),
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.AltModifier,
+            )
+        )
+        overlay.mouseReleaseEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(180, 150),
+                QPointF(180, 150),
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.AltModifier,
+            )
+        )
+        self.assertFalse(overlay.section_eraser_tool.is_resizing_radius)
+        self.assertEqual(overlay.section_eraser_radius, 18.0)
+        self.assertEqual(popup.radius_slider.value(), 18)
+
+    def test_rendered_section_cut_crosshair_opacity_and_dual_monitor_clip(self) -> None:
+        mon1 = QRect(0, 0, 400, 300)
+        overlay = ScreenDrawingOverlayWindow()
+        overlay.setWindowFlags(Qt.WindowType.Widget)
+        overlay.resize(800, 300)
+        overlay.set_section_eraser_radius(15.0)
+
+        # Wide 50px crosshair confined to Monitor 1 (edge sits at x=399 next to Monitor 2)
+        wide = FullscreenCrosshairStroke(
+            center_point=QPoint(350, 150),
+            line_width=50,
+            screen_bounds=mon1,
+        )
+        # Thin 2px crosshair confined to Monitor 1
+        thin = FullscreenCrosshairStroke(
+            center_point=QPoint(100, 150),
+            line_width=2,
+            screen_bounds=mon1,
+        )
+        overlay.history.add_stroke(wide)
+        overlay.history.add_stroke(thin)
+
+        # Section-erase at (100, 60) -> materializes thin's vertical arm & cuts a visible gap
+        # and slices wide's vertical arm? Wait: wide's horizontal arm is at y=150 (dist 90 > 39)
+        overlay.set_active_tool(ToolType.SECTION_ERASER)
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(100, 60),
+                QPointF(100, 60),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay.mouseReleaseEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(100, 60),
+                QPointF(100, 60),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.assertTrue(
+            any(isinstance(s, CrosshairSegmentStroke) for s in overlay.history.strokes)
+        )
+        # Also section-erase wide crosshair's horizontal arm at (220, 150)
+        overlay.mousePressEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(220, 150),
+                QPointF(220, 150),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay.mouseReleaseEvent(
+            QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(220, 150),
+                QPointF(220, 150),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        overlay.set_active_tool(None)
+
+        # Materialized wide crosshair keeps clean cut gap at (220, 150) and zero bleed onto Mon 2
+        img = overlay.grab().toImage()
+        self.assertEqual(img.pixelColor(220, 150).alpha(), 0)
+        self.assertEqual(img.pixelColor(100, 60).alpha(), 0)
+        # FlatCap stops cleanly at x=399.0 (pixel 398 is fully painted inside Mon 1)
+        self.assertGreater(img.pixelColor(398, 150).alpha(), 150)
+        for y in range(0, 300, 20):
+            for x in range(400, 800, 20):
+                self.assertEqual(img.pixelColor(x, y).alpha(), 0)
+
+        # Live opacity and hide crosshairs toggle affect CrosshairSegmentStroke too
+        overlay.set_crosshair_opacity(0)
+        img_zero = overlay.grab().toImage()
+        self.assertEqual(img_zero.pixelColor(100, 20).alpha(), 0)
+        self.assertEqual(img_zero.pixelColor(390, 150).alpha(), 0)
+
+        overlay.set_crosshair_opacity(100)
+        overlay.set_hide_crosshairs(True)
+        img_hidden = overlay.grab().toImage()
+        self.assertEqual(img_hidden.pixelColor(100, 20).alpha(), 0)
+        self.assertEqual(img_hidden.pixelColor(390, 150).alpha(), 0)
+
+        # Undo twice restores original FullscreenCrosshairStrokes
+        overlay.set_hide_crosshairs(False)
+        overlay.undo()
+        overlay.undo()
+        self.assertEqual(overlay.history.strokes, (wide, thin))
+
+        # SectionEraserTool export smoke check
+        self.assertIsInstance(overlay.section_eraser_tool, SectionEraserTool)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ from ospr.history.commands import (
     ClearAllStrokesCommand,
     EraseStrokesCommand,
     HistoryCommand,
+    ReplaceStrokesCommand,
 )
 from ospr.history.history_manager import HistoryManager
 from ospr.history.undo_redo_history import UndoRedoHistory
@@ -17,5 +18,6 @@ __all__: list[str] = [
     "EraseStrokesCommand",
     "HistoryCommand",
     "HistoryManager",
+    "ReplaceStrokesCommand",
     "UndoRedoHistory",
 ]

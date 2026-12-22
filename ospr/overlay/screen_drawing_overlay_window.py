@@ -19,21 +19,27 @@ from PySide6.QtGui import (
     QPainterPath,
     QPaintEvent,
     QPen,
+    QResizeEvent,
     QScreen,
     QShowEvent,
     QWheelEvent,
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
-from ospr.history.commands import EraseStrokesCommand, HistoryCommand
+from ospr.history.commands import (
+    EraseStrokesCommand,
+    HistoryCommand,
+    ReplaceStrokesCommand,
+)
 from ospr.history.undo_redo_history import UndoRedoHistory
 from ospr.models.axis_aligned_ruler_stroke import AxisAlignedRulerStroke
+from ospr.models.crosshair_segment_stroke import CrosshairSegmentStroke
 from ospr.models.freehand_stroke import FreehandStroke
 from ospr.models.fullscreen_crosshair_stroke import FullscreenCrosshairStroke
 from ospr.models.straight_line_stroke import StraightLineStroke
 from ospr.models.stroke import Stroke
 from ospr.tools.drawing_tool import ToolType
-from ospr.tools.eraser_tool import EraserTool
+from ospr.tools.eraser_tool import DEFAULT_ERASER_RADIUS, EraserTool
 from ospr.tools.fullscreen_crosshair_tool import (
     CROSSHAIR_COMMITTED_MAX_ALPHA,
     DEFAULT_CROSSHAIR_OPACITY,
@@ -42,6 +48,10 @@ from ospr.tools.fullscreen_crosshair_tool import (
     opacity_percent_to_alpha,
 )
 from ospr.tools.ruler_tool import RulerTool
+from ospr.tools.section_eraser_tool import (
+    DEFAULT_SECTION_ERASER_RADIUS,
+    SectionEraserTool,
+)
 
 _GWL_EXSTYLE: int = -20
 _WS_EX_TRANSPARENT: int = 0x00000020
@@ -53,7 +63,7 @@ _SWP_NOACTIVATE: int = 0x0010
 _SWP_FRAMECHANGED: int = 0x0020
 
 _DIRTY_RECT_PADDING: int = 12
-_ERASER_SEARCH_RADIUS: float = 18.0
+_ERASER_SEARCH_RADIUS: float = DEFAULT_ERASER_RADIUS
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +96,7 @@ class MarkingVisibilityState:
             return not self.hide_pen
         if isinstance(stroke, AxisAlignedRulerStroke):
             return not self.hide_rulers
-        if isinstance(stroke, FullscreenCrosshairStroke):
+        if isinstance(stroke, (FullscreenCrosshairStroke, CrosshairSegmentStroke)):
             return not self.hide_crosshairs
         return True
 
@@ -105,7 +115,7 @@ class MarkingVisibilityState:
             new_hide_pen = False
         elif isinstance(stroke, AxisAlignedRulerStroke):
             new_hide_rulers = False
-        elif isinstance(stroke, FullscreenCrosshairStroke):
+        elif isinstance(stroke, (FullscreenCrosshairStroke, CrosshairSegmentStroke)):
             new_hide_crosshairs = False
 
         if (
@@ -207,6 +217,7 @@ class ScreenDrawingOverlayWindow(QWidget):
     interaction_activated: Signal = Signal()
     display_geometry_changed: Signal = Signal()
     crosshair_opacity_changed: Signal = Signal(int)
+    section_eraser_radius_changed: Signal = Signal(float)
     visibility_changed: Signal = Signal(object)
 
     def __init__(
@@ -216,6 +227,7 @@ class ScreenDrawingOverlayWindow(QWidget):
         *,
         history_manager: UndoRedoHistory | None = None,
         eraser_radius: float = _ERASER_SEARCH_RADIUS,
+        section_eraser_radius: float = DEFAULT_SECTION_ERASER_RADIUS,
     ) -> None:
         """Initialize the full-virtual-desktop transparent overlay window in STANDBY mode.
 
@@ -260,6 +272,15 @@ class ScreenDrawingOverlayWindow(QWidget):
             on_strokes_removed=self._repaint_strokes,
             on_command_committed=self._on_eraser_command_committed,
             on_redo_cleared=self._emit_history_state,
+            is_stroke_visible=self._is_stroke_visible,
+        )
+        self._section_eraser_tool: SectionEraserTool = SectionEraserTool(
+            history=self._history,
+            radius=section_eraser_radius,
+            on_dirty_rect=self._update_dirty_rect,
+            on_command_committed=self._on_section_eraser_command_committed,
+            on_redo_cleared=self._emit_history_state,
+            on_radius_changed=self._on_section_eraser_radius_changed,
             is_stroke_visible=self._is_stroke_visible,
         )
 
@@ -308,6 +329,7 @@ class ScreenDrawingOverlayWindow(QWidget):
         self.setMouseTracking(True)
 
         self._configure_virtual_desktop_geometry()
+        self._section_eraser_tool.set_canvas_bounds(self.rect())
         self._connect_screen_signals()
 
     @property
@@ -346,6 +368,16 @@ class ScreenDrawingOverlayWindow(QWidget):
         return self._eraser_tool
 
     @property
+    def section_eraser_tool(self) -> SectionEraserTool:
+        """Return the SectionEraserTool instance managed by the overlay."""
+        return self._section_eraser_tool
+
+    @property
+    def section_eraser_radius(self) -> float:
+        """Return the active section-eraser radius in logical pixels."""
+        return self._section_eraser_tool.radius
+
+    @property
     def shift_pressed(self) -> bool:
         """Return whether the Shift modifier is currently active."""
         return self._shift_pressed
@@ -359,6 +391,28 @@ class ScreenDrawingOverlayWindow(QWidget):
     def visibility(self) -> MarkingVisibilityState:
         """Return the current immutable MarkingVisibilityState."""
         return self._visibility
+
+    def set_section_eraser_radius(self, radius: float) -> None:
+        """Update the section-eraser radius and repaint its preview ring immediately."""
+        previous_rect: QRect = self._section_eraser_tool.preview_dirty_rect_for_point(
+            self._section_eraser_tool.preview_center
+        )
+        changed: bool = self._section_eraser_tool.set_radius(radius)
+        if not changed:
+            return
+        new_rect: QRect = self._section_eraser_tool.preview_dirty_rect_for_point(
+            self._section_eraser_tool.preview_center
+        )
+        self._update_dirty_rect(previous_rect.united(new_rect))
+
+    def _on_section_eraser_radius_changed(self, new_radius: float) -> None:
+        """Broadcast section-eraser radius changes to toolbar slider listeners."""
+        self.section_eraser_radius_changed.emit(float(new_radius))
+
+    def _update_dirty_rect(self, dirty_rect: QRect) -> None:
+        """Schedule a Qt repaint for a non-empty dirty rectangle."""
+        if not dirty_rect.isEmpty():
+            self.update(dirty_rect)
 
     def _is_stroke_visible(self, stroke: Stroke) -> bool:
         """Evaluate visibility against the current immutable ``MarkingVisibilityState``."""
@@ -385,7 +439,7 @@ class ScreenDrawingOverlayWindow(QWidget):
         visible_crosshairs: list[Stroke] = [
             stroke
             for stroke in self._history.strokes
-            if isinstance(stroke, FullscreenCrosshairStroke)
+            if isinstance(stroke, (FullscreenCrosshairStroke, CrosshairSegmentStroke))
             and self._visibility.is_stroke_visible(stroke)
         ]
         if visible_crosshairs:
@@ -494,12 +548,14 @@ class ScreenDrawingOverlayWindow(QWidget):
         if screen in QApplication.screens():
             screen.geometryChanged.connect(self._on_screen_geometry_changed)
         self._configure_virtual_desktop_geometry()
+        self._section_eraser_tool.set_canvas_bounds(self.rect())
         self.update()
         self.display_geometry_changed.emit()
 
     def _on_screen_geometry_changed(self, _geometry: QRect) -> None:
         """Recompute virtual desktop geometry when an existing display changes resolution."""
         self._configure_virtual_desktop_geometry()
+        self._section_eraser_tool.set_canvas_bounds(self.rect())
         self.update()
         self.display_geometry_changed.emit()
 
@@ -612,6 +668,11 @@ class ScreenDrawingOverlayWindow(QWidget):
             modifiers & Qt.KeyboardModifier.MetaModifier
         )
 
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        """Keep section-eraser fallback bounds synchronized with overlay dimensions."""
+        super().resizeEvent(event)
+        self._section_eraser_tool.set_canvas_bounds(self.rect())
+
     def showEvent(self, event: QShowEvent) -> None:
         """Ensure native click-through state matches the current mode once shown."""
         super().showEvent(event)
@@ -636,6 +697,7 @@ class ScreenDrawingOverlayWindow(QWidget):
             self._crosshair_tool.reset_zoom()
             self._crosshair_tool.clear_preview()
             self._eraser_tool.clear_preview()
+            self._section_eraser_tool.clear_preview()
             if not previous_hud.isEmpty():
                 self.update(previous_hud)
 
@@ -667,6 +729,7 @@ class ScreenDrawingOverlayWindow(QWidget):
             self._crosshair_tool.reset_zoom()
         self._crosshair_tool.clear_preview()
         self._eraser_tool.clear_preview()
+        self._section_eraser_tool.clear_preview()
         self._active_tool = tool
 
         target_mode: OverlayMode = (
@@ -674,7 +737,12 @@ class ScreenDrawingOverlayWindow(QWidget):
         )
         self.set_mode(target_mode)
 
-        if tool in (ToolType.CROSSHAIR, ToolType.ERASER):
+        preview_tools: tuple[ToolType, ...] = (
+            ToolType.CROSSHAIR,
+            ToolType.ERASER,
+            ToolType.SECTION_ERASER,
+        )
+        if tool in preview_tools:
             local_cursor: QPoint = self.mapFromGlobal(QCursor.pos())
             if self.rect().contains(local_cursor):
                 if tool is ToolType.CROSSHAIR:
@@ -682,14 +750,13 @@ class ScreenDrawingOverlayWindow(QWidget):
                     self._crosshair_tool.handle_mouse_move(local_cursor)
                 elif tool is ToolType.ERASER:
                     self._eraser_tool.handle_mouse_move(local_cursor)
+                elif tool is ToolType.SECTION_ERASER:
+                    self._section_eraser_tool.handle_mouse_move(local_cursor)
 
         if not previous_hud.isEmpty():
             self.update(previous_hud)
 
-        if previous_tool in (ToolType.CROSSHAIR, ToolType.ERASER) or tool in (
-            ToolType.CROSSHAIR,
-            ToolType.ERASER,
-        ):
+        if previous_tool in preview_tools or tool in preview_tools:
             self.update()
 
     def _cancel_active_gesture(self) -> None:
@@ -699,6 +766,7 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._active_freehand_path = QPainterPath()
         self._ruler_tool.cancel()
         self._eraser_tool.cancel()
+        self._section_eraser_tool.cancel()
 
     def _commit_stroke(self, stroke: Stroke) -> None:
         """Commit a newly created stroke, auto-unhide its category if hidden, and repaint."""
@@ -715,6 +783,12 @@ class ScreenDrawingOverlayWindow(QWidget):
 
     def _on_eraser_command_committed(self, _command: EraseStrokesCommand) -> None:
         """Notify toolbar listeners after EraserTool commits an EraseStrokesCommand."""
+        self._emit_history_state()
+
+    def _on_section_eraser_command_committed(
+        self, _command: ReplaceStrokesCommand
+    ) -> None:
+        """Notify toolbar listeners after SectionEraserTool commits ReplaceStrokesCommand."""
         self._emit_history_state()
 
     def undo(self) -> None:
@@ -798,6 +872,17 @@ class ScreenDrawingOverlayWindow(QWidget):
             return self._line_dirty_rect(stroke.start_point, stroke.end_point)
         if isinstance(stroke, AxisAlignedRulerStroke):
             return self._line_dirty_rect(stroke.start_point, stroke.end_point)
+        if isinstance(stroke, CrosshairSegmentStroke):
+            segment_rect: QRect = self._line_dirty_rect(
+                stroke.start_point,
+                stroke.end_point,
+                FullscreenCrosshairTool.strip_padding_for_width(
+                    stroke.line_width, _DIRTY_RECT_PADDING
+                ),
+            )
+            if stroke.screen_bounds is not None:
+                return segment_rect.intersected(stroke.screen_bounds)
+            return segment_rect
         if isinstance(stroke, FullscreenCrosshairStroke):
             if stroke.screen_bounds is not None:
                 return QRect(stroke.screen_bounds)
@@ -923,10 +1008,27 @@ class ScreenDrawingOverlayWindow(QWidget):
         self.update(dirty_rect)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        """Track Shift key press events for Draw 45° snapping and vertical Ruler mode.
+        """Track Shift for Draw/Ruler and Escape to cancel an active section-eraser resize.
 
         Strict constraint: Undo and Redo are NEVER bound to keyboard events.
         """
+        if (
+            event.key() == Qt.Key.Key_Escape
+            and self._active_tool is ToolType.SECTION_ERASER
+            and self._section_eraser_tool.is_resizing_radius
+        ):
+            previous_rect: QRect = (
+                self._section_eraser_tool.preview_dirty_rect_for_point(
+                    self._section_eraser_tool.preview_center
+                )
+            )
+            self._section_eraser_tool.cancel()
+            new_rect: QRect = self._section_eraser_tool.preview_dirty_rect_for_point(
+                self._section_eraser_tool.preview_center
+            )
+            self._update_dirty_rect(previous_rect.united(new_rect))
+            event.accept()
+            return
         is_shift: bool = event.key() == Qt.Key.Key_Shift or bool(
             event.modifiers() & Qt.KeyboardModifier.ShiftModifier
         )
@@ -945,16 +1047,50 @@ class ScreenDrawingOverlayWindow(QWidget):
         super().keyReleaseEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        """Scale crosshair line size via Ctrl+Scroll exclusively in interactive Crosshair mode."""
+        """Scale crosshair lines (Ctrl+Scroll) or section-eraser radius (Scroll without Ctrl)."""
+        if self._mode is not OverlayMode.INTERACTIVE:
+            super().wheelEvent(event)
+            return
+
         if (
-            self._mode is not OverlayMode.INTERACTIVE
-            or self._active_tool is not ToolType.CROSSHAIR
+            self._active_tool is ToolType.SECTION_ERASER
+            and not self._is_crosshair_zoom_modifier(event.modifiers())
+        ):
+            position: QPoint = event.position().toPoint()
+            self._raw_cursor_position = position
+            previous_rect: QRect = (
+                self._section_eraser_tool.preview_dirty_rect_for_point(
+                    self._section_eraser_tool.preview_center
+                )
+            )
+            if not self._section_eraser_tool.is_resizing_radius:
+                self._section_eraser_tool.handle_mouse_move(position)
+            step_delta: int = int(
+                getattr(
+                    QWheelEvent,
+                    "DefaultDeltasPerStep",
+                    DEFAULT_WHEEL_DELTA_PER_STEP,
+                )
+            )
+            self._section_eraser_tool.apply_wheel_delta(
+                event.angleDelta().y(),
+                step_delta=step_delta,
+            )
+            new_rect: QRect = self._section_eraser_tool.preview_dirty_rect_for_point(
+                self._section_eraser_tool.preview_center
+            )
+            self._update_dirty_rect(previous_rect.united(new_rect))
+            event.accept()
+            return
+
+        if (
+            self._active_tool is not ToolType.CROSSHAIR
             or not self._is_crosshair_zoom_modifier(event.modifiers())
         ):
             super().wheelEvent(event)
             return
 
-        position: QPoint = event.position().toPoint()
+        position = event.position().toPoint()
         self._raw_cursor_position = position
         previous_pos: QPoint | None = self._crosshair_tool.cursor_position
         previous_bounds: QRect = self._crosshair_tool.screen_bounds
@@ -966,7 +1102,7 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._update_crosshair_display_context(position)
         new_bounds: QRect = self._crosshair_tool.screen_bounds
         self._crosshair_tool.handle_mouse_move(position)
-        step_delta: int = int(
+        step_delta = int(
             getattr(QWheelEvent, "DefaultDeltasPerStep", DEFAULT_WHEEL_DELTA_PER_STEP)
         )
         self._crosshair_tool.apply_wheel_delta(
@@ -1020,6 +1156,17 @@ class ScreenDrawingOverlayWindow(QWidget):
             )
             if not dirty_rect.isEmpty():
                 self.update(dirty_rect)
+        elif (
+            self._active_tool is ToolType.SECTION_ERASER
+            and not self._section_eraser_tool.is_resizing_radius
+        ):
+            previous_pos = self._section_eraser_tool.cursor_position
+            self._section_eraser_tool.clear_preview()
+            dirty_rect = self._section_eraser_tool.preview_dirty_rect_for_point(
+                previous_pos
+            )
+            if not dirty_rect.isEmpty():
+                self.update(dirty_rect)
         super().leaveEvent(event)
 
     def changeEvent(self, event: QEvent) -> None:
@@ -1035,14 +1182,52 @@ class ScreenDrawingOverlayWindow(QWidget):
 
         self.interaction_activated.emit()
 
+        if (
+            self._active_tool is ToolType.SECTION_ERASER
+            and event.button() == Qt.MouseButton.RightButton
+            and bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        ):
+            position: QPoint = event.position().toPoint()
+            self._raw_cursor_position = position
+            previous_rect: QRect = (
+                self._section_eraser_tool.preview_dirty_rect_for_point(
+                    self._section_eraser_tool.preview_center
+                )
+            )
+            self._section_eraser_tool.begin_radius_resize(position)
+            new_rect: QRect = self._section_eraser_tool.preview_dirty_rect_for_point(
+                self._section_eraser_tool.preview_center
+            )
+            self._update_dirty_rect(previous_rect.united(new_rect))
+            event.accept()
+            return
+
         if self._active_tool is None or event.button() != Qt.MouseButton.LeftButton:
             return
 
-        position: QPoint = event.position().toPoint()
+        position = event.position().toPoint()
         self._raw_cursor_position = position
         self._shift_pressed = bool(
             event.modifiers() & Qt.KeyboardModifier.ShiftModifier
         )
+
+        if self._active_tool is ToolType.SECTION_ERASER:
+            if self._section_eraser_tool.is_resizing_radius:
+                event.accept()
+                return
+            self._section_eraser_tool.set_canvas_bounds(self.rect())
+            previous_section_rect: QRect = (
+                self._section_eraser_tool.preview_dirty_rect_for_point(
+                    self._section_eraser_tool.preview_center
+                )
+            )
+            self._section_eraser_tool.handle_mouse_press(position)
+            new_section_rect: QRect = (
+                self._section_eraser_tool.preview_dirty_rect_for_point(position)
+            )
+            self._update_dirty_rect(previous_section_rect.united(new_section_rect))
+            event.accept()
+            return
 
         if self._active_tool is ToolType.ERASER:
             previous_eraser_rect: QRect = (
@@ -1124,14 +1309,29 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._raw_cursor_position = raw_position
         shift_now: bool = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
 
+        if self._active_tool is ToolType.SECTION_ERASER:
+            previous_rect: QRect = (
+                self._section_eraser_tool.preview_dirty_rect_for_point(
+                    self._section_eraser_tool.preview_center
+                )
+            )
+            if self._section_eraser_tool.is_resizing_radius:
+                self._section_eraser_tool.update_radius_resize(raw_position)
+            else:
+                self._section_eraser_tool.handle_mouse_move(raw_position)
+            new_rect: QRect = self._section_eraser_tool.preview_dirty_rect_for_point(
+                self._section_eraser_tool.preview_center
+            )
+            self._update_dirty_rect(previous_rect.united(new_rect))
+            event.accept()
+            return
+
         if self._active_tool is ToolType.ERASER:
-            previous_rect: QRect = self._eraser_tool.preview_dirty_rect_for_point(
+            previous_rect = self._eraser_tool.preview_dirty_rect_for_point(
                 self._eraser_tool.cursor_position
             )
             self._eraser_tool.handle_mouse_move(raw_position)
-            new_rect: QRect = self._eraser_tool.preview_dirty_rect_for_point(
-                raw_position
-            )
+            new_rect = self._eraser_tool.preview_dirty_rect_for_point(raw_position)
             dirty_rect: QRect = previous_rect.united(new_rect)
             if not dirty_rect.isEmpty():
                 self.update(dirty_rect)
@@ -1230,19 +1430,54 @@ class ScreenDrawingOverlayWindow(QWidget):
         event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        """Finalize and commit the active stroke or eraser batch on left mouse release."""
-        if (
-            self._mode is not OverlayMode.INTERACTIVE
-            or self._active_tool is None
-            or event.button() != Qt.MouseButton.LeftButton
-        ):
+        """Finalize active stroke, eraser batch, or section-eraser radius resize drag."""
+        if self._mode is not OverlayMode.INTERACTIVE or self._active_tool is None:
             return
 
-        position: QPoint = event.position().toPoint()
+        if (
+            self._active_tool is ToolType.SECTION_ERASER
+            and event.button() == Qt.MouseButton.RightButton
+            and self._section_eraser_tool.is_resizing_radius
+        ):
+            position: QPoint = event.position().toPoint()
+            self._raw_cursor_position = position
+            previous_rect: QRect = (
+                self._section_eraser_tool.preview_dirty_rect_for_point(
+                    self._section_eraser_tool.preview_center
+                )
+            )
+            self._section_eraser_tool.end_radius_resize(position)
+            new_rect: QRect = self._section_eraser_tool.preview_dirty_rect_for_point(
+                self._section_eraser_tool.preview_center
+            )
+            self._update_dirty_rect(previous_rect.united(new_rect))
+            event.accept()
+            return
+
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+
+        position = event.position().toPoint()
         self._raw_cursor_position = position
         self._shift_pressed = bool(
             event.modifiers() & Qt.KeyboardModifier.ShiftModifier
         )
+
+        if self._active_tool is ToolType.SECTION_ERASER:
+            previous_release_rect: QRect = (
+                self._section_eraser_tool.preview_dirty_rect_for_point(
+                    self._section_eraser_tool.preview_center
+                )
+            )
+            self._section_eraser_tool.handle_mouse_release(position)
+            new_release_rect: QRect = (
+                self._section_eraser_tool.preview_dirty_rect_for_point(
+                    self._section_eraser_tool.preview_center
+                )
+            )
+            self._update_dirty_rect(previous_release_rect.united(new_release_rect))
+            event.accept()
+            return
 
         if self._active_tool is ToolType.ERASER:
             self._eraser_tool.handle_mouse_release(position)
@@ -1340,6 +1575,26 @@ class ScreenDrawingOverlayWindow(QWidget):
             elif isinstance(stroke, AxisAlignedRulerStroke):
                 painter.setPen(self._pen_ruler)
                 painter.drawLine(stroke.start_point, stroke.end_point)
+            elif isinstance(stroke, CrosshairSegmentStroke):
+                if self._pen_crosshair.color().alpha() <= 0:
+                    continue
+                segment_pen: QPen = QPen(self._pen_crosshair)
+                segment_pen.setWidth(stroke.line_width)
+                segment_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+                if stroke.screen_bounds is not None:
+                    painter.save()
+                    try:
+                        painter.setClipRect(
+                            stroke.screen_bounds,
+                            Qt.ClipOperation.IntersectClip,
+                        )
+                        painter.setPen(segment_pen)
+                        painter.drawLine(stroke.start_point, stroke.end_point)
+                    finally:
+                        painter.restore()
+                else:
+                    painter.setPen(segment_pen)
+                    painter.drawLine(stroke.start_point, stroke.end_point)
             elif isinstance(stroke, FullscreenCrosshairStroke):
                 if self._pen_crosshair.color().alpha() <= 0:
                     continue
@@ -1384,6 +1639,8 @@ class ScreenDrawingOverlayWindow(QWidget):
                 self._crosshair_tool.render_active_preview(painter)
             elif self._active_tool is ToolType.ERASER:
                 self._eraser_tool.render_active_preview(painter)
+            elif self._active_tool is ToolType.SECTION_ERASER:
+                self._section_eraser_tool.render_active_preview(painter)
             elif self._active_tool is ToolType.DRAW and self._is_dragging:
                 if self._shift_pressed:
                     painter.setPen(self._pen_straight)

@@ -16,12 +16,18 @@ from PySide6.QtWidgets import (
 )
 
 from ospr.tools.fullscreen_crosshair_tool import DEFAULT_CROSSHAIR_OPACITY
+from ospr.tools.section_eraser_tool import (
+    DEFAULT_SECTION_ERASER_RADIUS,
+    MAX_SECTION_ERASER_RADIUS,
+    MIN_SECTION_ERASER_RADIUS,
+)
 
 _DEFAULT_POPUP_GAP: int = 8
 _DEFAULT_SCREEN_MARGIN: int = 8
 _SLIDER_POPUP_MIN_WIDTH: int = 216
 _CHECKBOX_ONLY_POPUP_MIN_WIDTH: int = 176
 _OPACITY_LABEL_MIN_WIDTH: int = 44
+_RADIUS_LABEL_MIN_WIDTH: int = 50
 
 
 def compute_left_anchored_popup_position(
@@ -399,6 +405,187 @@ class ToolContextPopup(QFrame):
     def _on_hide_checkbox_toggled(self, checked: bool) -> None:
         """Forward user visibility checkbox changes via ``hide_toggled``."""
         self.hide_toggled.emit(bool(checked))
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Dismiss the popup cleanly on Escape."""
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class SectionEraserPopup(QFrame):
+    """Frameless left-anchored right-click flyout slider for Section Eraser radius (ADR 4).
+
+    Follows the same layout, QSS theme hook, positioning, and Escape-dismissal
+    pattern as ``ToolContextPopup``.
+    """
+
+    radius_changed: Signal = Signal(int)
+
+    def __init__(
+        self,
+        *,
+        initial_radius: float = DEFAULT_SECTION_ERASER_RADIUS,
+        parent: QWidget | None = None,
+    ) -> None:
+        """Initialize the section-eraser radius slider flyout popup."""
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        self._min_radius: int = int(MIN_SECTION_ERASER_RADIUS)
+        self._max_radius: int = int(MAX_SECTION_ERASER_RADIUS)
+        self._radius: int = max(
+            self._min_radius,
+            min(self._max_radius, round(float(initial_radius))),
+        )
+
+        outer_layout: QVBoxLayout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        self._container: QFrame = QFrame(self)
+        self._container.setObjectName("toolContextPopupContainer")
+        self._container.setMinimumWidth(_SLIDER_POPUP_MIN_WIDTH)
+        outer_layout.addWidget(self._container)
+
+        content_layout: QVBoxLayout = QVBoxLayout(self._container)
+        content_layout.setContentsMargins(12, 10, 12, 10)
+        content_layout.setSpacing(8)
+
+        header_row: QHBoxLayout = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(8)
+
+        title_label: QLabel = QLabel("Section Eraser Radius", self._container)
+        self._radius_value_label: QLabel = QLabel(
+            f"{self._radius} px",
+            self._container,
+        )
+        self._radius_value_label.setObjectName("opacityValueLabel")
+        self._radius_value_label.setMinimumWidth(_RADIUS_LABEL_MIN_WIDTH)
+        self._radius_value_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+
+        header_row.addWidget(title_label)
+        header_row.addStretch(1)
+        header_row.addWidget(self._radius_value_label)
+        content_layout.addLayout(header_row)
+
+        self._radius_slider: QSlider = QSlider(
+            Qt.Orientation.Horizontal, self._container
+        )
+        self._radius_slider.setRange(self._min_radius, self._max_radius)
+        self._radius_slider.setSingleStep(1)
+        self._radius_slider.setPageStep(10)
+        self._radius_slider.setTracking(True)
+        self._radius_slider.setValue(self._radius)
+        self._radius_slider.setAccessibleName("Section Eraser Radius")
+        self._radius_slider.valueChanged.connect(self._on_slider_value_changed)
+        content_layout.addWidget(self._radius_slider)
+
+        self.apply_theme()
+        self.adjustSize()
+
+    @property
+    def radius_slider(self) -> QSlider:
+        """Return the section-eraser radius QSlider."""
+        return self._radius_slider
+
+    @property
+    def radius_value_label(self) -> QLabel:
+        """Return the pixel readout QLabel for the section-eraser radius."""
+        return self._radius_value_label
+
+    @property
+    def radius(self) -> int:
+        """Return the currently displayed integer radius in logical pixels."""
+        return self._radius
+
+    def apply_theme(
+        self,
+        *,
+        bg_color: str = "rgba(24, 24, 30, 242)",
+        border_color: str = "rgba(255, 255, 255, 42)",
+        text_color: str = "#f3f4f6",
+        muted_text_color: str = "#9ca3af",
+        accent_color: str = "#f59e0b",
+        divider_color: str = "rgba(255, 255, 255, 28)",
+    ) -> None:
+        """Apply chrome colors to the popup container (ADR 7 ThemePalette hook)."""
+        self._container.setStyleSheet(
+            _build_popup_stylesheet(
+                bg_color=bg_color,
+                border_color=border_color,
+                text_color=text_color,
+                muted_text_color=muted_text_color,
+                accent_color=accent_color,
+                divider_color=divider_color,
+            )
+        )
+
+    def set_radius(self, radius: float) -> None:
+        """Synchronize the slider and pixel readout without emitting signals."""
+        clamped: int = max(
+            self._min_radius,
+            min(self._max_radius, round(float(radius))),
+        )
+        self._radius = clamped
+        self._radius_value_label.setText(f"{clamped} px")
+        if self._radius_slider.value() != clamped:
+            self._radius_slider.blockSignals(True)
+            self._radius_slider.setValue(clamped)
+            self._radius_slider.blockSignals(False)
+
+    def show_anchored_to(
+        self,
+        anchor_button: QWidget,
+        toolbar_widget: QWidget,
+    ) -> None:
+        """Position the popup to the left of ``anchor_button`` and show it on top."""
+        self.adjustSize()
+        popup_size: QSize = self.sizeHint()
+        if popup_size.isValid():
+            self.resize(popup_size)
+        else:
+            popup_size = self.size()
+
+        button_top_left: QPoint = anchor_button.mapToGlobal(QPoint(0, 0))
+        button_global_rect: QRect = QRect(button_top_left, anchor_button.size())
+        toolbar_frame_rect: QRect = toolbar_widget.frameGeometry()
+
+        screen: QScreen | None = (
+            QApplication.screenAt(button_global_rect.center())
+            or toolbar_widget.screen()
+            or QApplication.primaryScreen()
+        )
+        screen_bounds: QRect = (
+            screen.geometry() if screen is not None else QRect(0, 0, 1920, 1080)
+        )
+
+        target_pos: QPoint = compute_left_anchored_popup_position(
+            button_global_rect=button_global_rect,
+            toolbar_frame_rect=toolbar_frame_rect,
+            popup_size=popup_size,
+            screen_bounds=screen_bounds,
+        )
+        self.move(target_pos)
+        self.show()
+        self.raise_()
+
+    def _on_slider_value_changed(self, value: int) -> None:
+        """Clamp slider ticks, refresh pixel readout, and emit ``radius_changed``."""
+        clamped: int = max(self._min_radius, min(self._max_radius, int(value)))
+        self._radius = clamped
+        self._radius_value_label.setText(f"{clamped} px")
+        self.radius_changed.emit(clamped)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         """Dismiss the popup cleanly on Escape."""

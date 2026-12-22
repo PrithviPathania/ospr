@@ -52,7 +52,7 @@ We will **keep** the existing whole-stroke `EraserTool` intact and **add** a sec
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

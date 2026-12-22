@@ -177,3 +177,64 @@ class ClearAllStrokesCommand(HistoryCommand):
     def undo(self) -> None:
         """Restore the previously cleared strokes in their original order."""
         self._strokes[:] = list(self._cleared_strokes)
+
+
+class ReplaceStrokesCommand(HistoryCommand):
+    """Command that atomically replaces the stroke list snapshot (ADR 1 / ADR 4)."""
+
+    def __init__(
+        self,
+        strokes: list[Stroke],
+        before_strokes: Sequence[Stroke],
+        after_strokes: Sequence[Stroke],
+        *,
+        affected_strokes: Sequence[Stroke] | None = None,
+    ) -> None:
+        """Initialize a ReplaceStrokesCommand using immutable stroke reference tuples.
+
+        Args:
+            strokes: Mutable list holding active canvas strokes.
+            before_strokes: Snapshot of active strokes before the mutation.
+            after_strokes: Snapshot of active strokes after the mutation.
+            affected_strokes: Optional explicit strokes for dirty-rect repainting.
+                When omitted, computed by object identity as strokes removed from
+                ``before_strokes`` plus strokes added in ``after_strokes``.
+        """
+        self._strokes: list[Stroke] = strokes
+        self._before_strokes: tuple[Stroke, ...] = tuple(before_strokes)
+        self._after_strokes: tuple[Stroke, ...] = tuple(after_strokes)
+        if affected_strokes is not None:
+            self._affected_strokes: tuple[Stroke, ...] = tuple(affected_strokes)
+        else:
+            before_ids: set[int] = {id(stroke) for stroke in self._before_strokes}
+            after_ids: set[int] = {id(stroke) for stroke in self._after_strokes}
+            removed: list[Stroke] = [
+                stroke for stroke in self._before_strokes if id(stroke) not in after_ids
+            ]
+            added: list[Stroke] = [
+                stroke for stroke in self._after_strokes if id(stroke) not in before_ids
+            ]
+            self._affected_strokes = tuple((*removed, *added))
+
+    @property
+    def before_strokes(self) -> tuple[Stroke, ...]:
+        """Return the stroke list snapshot prior to replacement."""
+        return self._before_strokes
+
+    @property
+    def after_strokes(self) -> tuple[Stroke, ...]:
+        """Return the stroke list snapshot after replacement."""
+        return self._after_strokes
+
+    @property
+    def affected_strokes(self) -> tuple[Stroke, ...]:
+        """Return strokes removed or added by this replacement command."""
+        return self._affected_strokes
+
+    def execute(self) -> None:
+        """Apply the ``after_strokes`` snapshot to the active canvas list."""
+        self._strokes[:] = list(self._after_strokes)
+
+    def undo(self) -> None:
+        """Restore the ``before_strokes`` snapshot in exact original z-order."""
+        self._strokes[:] = list(self._before_strokes)

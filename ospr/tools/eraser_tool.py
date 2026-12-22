@@ -13,7 +13,8 @@ from ospr.history.undo_redo_history import UndoRedoHistory
 from ospr.models.stroke import Stroke
 from ospr.tools.drawing_tool import DrawingTool
 
-_DEFAULT_ERASER_RADIUS: float = 18.0
+DEFAULT_ERASER_RADIUS: float = 18.0
+_DEFAULT_ERASER_RADIUS: float = DEFAULT_ERASER_RADIUS
 _PREVIEW_PADDING: int = 6
 
 
@@ -76,6 +77,17 @@ class EraserTool(DrawingTool):
     def radius(self) -> float:
         """Return the eraser hit-test radius in pixels."""
         return self._radius
+
+    def set_radius(self, radius: float) -> None:
+        """Update the whole-stroke eraser hit-test radius in logical pixels.
+
+        Raises:
+            ValueError: If ``radius`` is non-finite or not strictly positive.
+        """
+        value: float = float(radius)
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError("Eraser radius must be strictly positive.")
+        self._radius = value
 
     @property
     def is_erasing(self) -> bool:

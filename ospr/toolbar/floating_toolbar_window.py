@@ -17,9 +17,10 @@ from PySide6.QtWidgets import (
 )
 
 from ospr.overlay.screen_drawing_overlay_window import MarkingVisibilityState
-from ospr.toolbar.tool_context_popup import ToolContextPopup
+from ospr.toolbar.tool_context_popup import SectionEraserPopup, ToolContextPopup
 from ospr.tools.drawing_tool import ToolType
 from ospr.tools.fullscreen_crosshair_tool import DEFAULT_CROSSHAIR_OPACITY
+from ospr.tools.section_eraser_tool import DEFAULT_SECTION_ERASER_RADIUS
 
 _TOOLBAR_BUTTON_STYLESHEET: str = """
 QPushButton {
@@ -135,6 +136,7 @@ class FloatingToolbarWindow(QWidget):
     redo_requested: Signal = Signal()
     clear_all_requested: Signal = Signal()
     crosshair_opacity_changed: Signal = Signal(int)
+    section_eraser_radius_changed: Signal = Signal(int)
     hide_all_toggled: Signal = Signal(bool)
     hide_pen_toggled: Signal = Signal(bool)
     hide_rulers_toggled: Signal = Signal(bool)
@@ -190,8 +192,13 @@ class FloatingToolbarWindow(QWidget):
 
     @property
     def eraser_button(self) -> QPushButton:
-        """Return the Eraser toggle button."""
+        """Return the whole-stroke Eraser toggle button."""
         return self._eraser_button
+
+    @property
+    def section_eraser_button(self) -> QPushButton:
+        """Return the partial-stroke Section Eraser toggle button."""
+        return self._section_eraser_button
 
     @property
     def hide_all_button(self) -> QPushButton:
@@ -227,6 +234,11 @@ class FloatingToolbarWindow(QWidget):
     def crosshair_context_popup(self) -> ToolContextPopup:
         """Return the left-anchored right-click flyout popup for the Crosshair button."""
         return self._crosshair_context_popup
+
+    @property
+    def section_eraser_context_popup(self) -> SectionEraserPopup:
+        """Return the left-anchored right-click radius popup for Section Eraser."""
+        return self._section_eraser_context_popup
 
     @property
     def visibility_state(self) -> MarkingVisibilityState:
@@ -313,9 +325,15 @@ class FloatingToolbarWindow(QWidget):
             checkable=True,
         )
         self._eraser_button: QPushButton = self._create_toolbar_button(
-            "eraser.svg",
+            "eraserFull.svg",
             "Eraser",
-            "Eraser — Click or drag over strokes (click again to deselect)",
+            "Eraser (Whole Stroke) — Click or drag to delete entire strokes (click again to deselect)",
+            checkable=True,
+        )
+        self._section_eraser_button: QPushButton = self._create_toolbar_button(
+            "eraser.svg",
+            "Section Eraser",
+            "Section Eraser — Drag to erase parts of strokes (Scroll / Alt+Right-Drag / Right-click for radius; click again to deselect)",
             checkable=True,
         )
 
@@ -324,6 +342,7 @@ class FloatingToolbarWindow(QWidget):
             ToolType.RULER: self._ruler_button,
             ToolType.CROSSHAIR: self._crosshair_button,
             ToolType.ERASER: self._eraser_button,
+            ToolType.SECTION_ERASER: self._section_eraser_button,
         }
 
         # Separator between tool toggles and history/canvas actions
@@ -383,15 +402,28 @@ class FloatingToolbarWindow(QWidget):
             initial_opacity=DEFAULT_CROSSHAIR_OPACITY,
             parent=self,
         )
+        self._section_eraser_context_popup: SectionEraserPopup = SectionEraserPopup(
+            initial_radius=DEFAULT_SECTION_ERASER_RADIUS,
+            parent=self,
+        )
         self._context_popups: tuple[ToolContextPopup, ...] = (
             self._draw_context_popup,
             self._ruler_context_popup,
             self._crosshair_context_popup,
         )
+        self._all_context_popups: tuple[QFrame, ...] = (
+            self._draw_context_popup,
+            self._ruler_context_popup,
+            self._crosshair_context_popup,
+            self._section_eraser_context_popup,
+        )
 
         self._draw_button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._ruler_button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._crosshair_button.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self._section_eraser_button.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu
         )
         self._draw_button.customContextMenuRequested.connect(
@@ -409,6 +441,11 @@ class FloatingToolbarWindow(QWidget):
                 self._crosshair_button, self._crosshair_context_popup
             )
         )
+        self._section_eraser_button.customContextMenuRequested.connect(
+            lambda _pos: self._toggle_tool_context_popup(
+                self._section_eraser_button, self._section_eraser_context_popup
+            )
+        )
 
         self._draw_context_popup.hide_toggled.connect(self.hide_pen_toggled.emit)
         self._ruler_context_popup.hide_toggled.connect(self.hide_rulers_toggled.emit)
@@ -417,6 +454,9 @@ class FloatingToolbarWindow(QWidget):
         )
         self._crosshair_context_popup.opacity_changed.connect(
             self.crosshair_opacity_changed.emit
+        )
+        self._section_eraser_context_popup.radius_changed.connect(
+            self.section_eraser_radius_changed.emit
         )
 
         # Undo and Redo start visually dimmed and disabled until history exists
@@ -436,6 +476,11 @@ class FloatingToolbarWindow(QWidget):
         self._eraser_button.toggled.connect(
             lambda checked: self._on_tool_button_toggled(ToolType.ERASER, checked)
         )
+        self._section_eraser_button.toggled.connect(
+            lambda checked: self._on_tool_button_toggled(
+                ToolType.SECTION_ERASER, checked
+            )
+        )
 
         # Wire visibility and action buttons
         self._hide_all_button.toggled.connect(self._on_hide_all_button_toggled)
@@ -449,6 +494,7 @@ class FloatingToolbarWindow(QWidget):
             self._ruler_button,
             self._crosshair_button,
             self._eraser_button,
+            self._section_eraser_button,
             separator,
             self._hide_all_button,
             self._undo_button,
@@ -539,10 +585,10 @@ class FloatingToolbarWindow(QWidget):
     def _toggle_tool_context_popup(
         self,
         anchor_button: QPushButton,
-        popup: ToolContextPopup,
+        popup: ToolContextPopup | SectionEraserPopup,
     ) -> None:
         """Toggle a left-anchored tool flyout popup without toggling active_tool."""
-        for other_popup in self._context_popups:
+        for other_popup in self._all_context_popups:
             if other_popup is not popup and other_popup.isVisible():
                 other_popup.hide()
 
@@ -570,6 +616,10 @@ class FloatingToolbarWindow(QWidget):
         """Synchronize the crosshair opacity slider readout without emitting signals."""
         self._crosshair_context_popup.set_opacity(opacity_percent)
 
+    def set_section_eraser_radius(self, radius: float) -> None:
+        """Synchronize the section-eraser radius slider readout without emitting signals."""
+        self._section_eraser_context_popup.set_radius(radius)
+
     def set_history_state(self, can_undo: bool, can_redo: bool) -> None:
         """Enable or disable (and visually dim) the Undo and Redo buttons.
 
@@ -587,7 +637,7 @@ class FloatingToolbarWindow(QWidget):
             screen_geometry: QRect = primary_screen.geometry()
             target_horizontal_coordinate: int = screen_geometry.right() - 70
             target_vertical_coordinate: int = (
-                screen_geometry.top() + (screen_geometry.height() // 2) - 180
+                screen_geometry.top() + (screen_geometry.height() // 2) - 206
             )
             self.move(target_horizontal_coordinate, target_vertical_coordinate)
 
@@ -624,7 +674,7 @@ class FloatingToolbarWindow(QWidget):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Hide any open context popups cleanly when the toolbar closes."""
-        for popup in self._context_popups:
+        for popup in self._all_context_popups:
             if popup.isVisible():
                 popup.hide()
         super().closeEvent(event)
