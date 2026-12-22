@@ -15,7 +15,8 @@ OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and 
 - **Axis-Aligned Physical-Pixel Ruler (`Ruler`)**: Click-drag to draw a horizontal ruler (or hold `Shift` for vertical) with dashed edge guides and a live clamped HUD displaying line length and distances to screen edges in **physical pixels** (`logical px × devicePixelRatio`).
 - **Full-Screen Crosshair (`Crosshair`)**: Passive dotted cursor guide confined strictly to the clicked display monitor on multi-monitor setups, committing persistent horizontal and vertical alignment lines on click with **`Ctrl + Scroll`** (`1×`–`1800×`, `2 px`–`3600 px` up to full-screen coverage) line-size scaling, a live width preview badge, and a right-click **`0`–`100%` live opacity slider** (updates already-placed crosshairs immediately).
 - **Non-Destructive Visibility Toggles (`F5`–`F8`)**: Temporarily hide or show all markings via the toolbar Eye button (`F5`) or hide **Pen** (`F6`), **Rulers** (`F7`), and **Crosshairs** (`F8`) individually via left-anchored right-click menus—without mutating Undo/Redo history; hidden strokes are skipped by the Eraser.
-- **Radius-Based Eraser (`Eraser`)**: Click or drag to sweep away any visible stroke—including committed crosshairs on the active display—with segment interpolation.
+- **Whole-Stroke Eraser (`Eraser`)**: Click or drag to sweep away any visible stroke—including committed crosshairs on the active display—with segment interpolation.
+- **Partial-Stroke Section Eraser (`Section Eraser`)**: Drag a swept capsule across any visible stroke to split and erase only the portion inside the radius (materializing crosshairs into bounded segments as needed), committing each drag as a single undoable action. Resize the radius (`2 px`–`200 px`, default `12 px`) via the right-click slider flyout, mouse wheel scroll (without `Ctrl`), or `Alt + Right-Click` drag (outward enlarges, inward shrinks).
 - **Command-Pattern Undo / Redo**: Reversible history for drawing, batch erasing, and Clear All.
 
 ## Installation
@@ -83,6 +84,8 @@ OSPR listens globally for **only eight configurable hotkeys** (`F1`–`F8`) on a
 | **`Shift`** *(held)* | While dragging in **Draw** | Snap straight line to the nearest **45°** angle |
 | **`Shift`** *(held)* | While dragging in **Ruler** | Switch ruler orientation from **horizontal** to **vertical** (supports mid-drag toggling) |
 | **`Ctrl + Scroll`** *(or `⌘ / Ctrl + Scroll` on macOS)* | While in **Crosshair** | Scale committed crosshair line size up/down (`1×`–`1800×`, `2 px`–`3600 px` up to full-screen coverage); resets to `1×` (`2 px`) when leaving Crosshair mode |
+| **`Scroll`** *(without `Ctrl`)* | While in **Section Eraser** | Adjust section-eraser radius in `±2 px` steps (`2 px`–`200 px`, default `12 px`) and update the preview ring and slider live |
+| **`Alt + Right-Click Drag`** | While in **Section Eraser** | Resize section-eraser radius live without erasing strokes (drag outward to enlarge, inward to shrink; press `Esc` to cancel) |
 
 > **Note on Undo / Redo:** By design, **Undo** and **Redo** have no keyboard shortcuts (`Ctrl+Z` / `Ctrl+Y` are intentionally unbound) and are triggered exclusively by clicking the **Undo** and **Redo** buttons on the floating toolbar. This avoids conflicting with shortcuts in underlying applications.
 
@@ -102,7 +105,8 @@ When OSPR launches, a frameless, always-on-top **Floating Toolbar** appears alon
 | <img src="ospr/assets/draw.svg" alt="Draw" width="20" height="20" /> | **Draw** (`F1`) | Click-drag for smooth freehand drawing; hold `Shift` for 45°-snapped straight lines. **Right-click** to open the **Hide Pen (`F6`)** menu. |
 | <img src="ospr/assets/ruler.svg" alt="Ruler" width="20" height="20" /> | **Ruler** (`F2`) | Click-drag a horizontal ruler; hold `Shift` for vertical. Live HUD reports `Length`, `Left`/`Right` (or `Top`/`Bottom`) distances in physical pixels. **Right-click** to open the **Hide Rulers (`F7`)** menu. |
 | <img src="ospr/assets/crosshair.svg" alt="Crosshair" width="20" height="20" /> | **Crosshair** (`F4`) | Displays a passive dotted crosshair confined strictly to the hovered/clicked display; hold `Ctrl + Scroll` to scale stamped line thickness (`2 px`–`3600 px`) and click to stamp. **Right-click** for the **`0`–`100%` live opacity slider** (updates already-placed crosshairs immediately) and **Hide Crosshairs (`F8`)** checkbox. |
-| <img src="ospr/assets/eraser.svg" alt="Eraser" width="20" height="20" /> | **Eraser** | Click or drag over any visible stroke (freehand, straight line, ruler, or crosshair on the active display) to erase it as a single undoable action. Hidden markings are never erased. |
+| <img src="ospr/assets/eraserFull.svg" alt="Whole-Stroke Eraser" width="20" height="20" /> | **Eraser (Whole Stroke)** | Click or drag over any visible stroke (freehand, straight line, ruler, or crosshair on the active display) to delete the entire stroke as a single undoable action. Distinguished by three stars near the tip. Hidden markings are never erased. |
+| <img src="ospr/assets/eraser.svg" alt="Section Eraser" width="20" height="20" /> | **Section Eraser** | Drag across visible strokes to erase only the sections inside the circular radius (`2 px`–`200 px`, default `12 px`) using continuous capsule sweeping. **Right-click** for the **Section Eraser Radius** slider, **scroll** (without `Ctrl`), or hold **`Alt + Right-Click` and drag** outward/inward to resize live. Each drag is a single undoable action; hidden markings are never erased. |
 | <img src="ospr/assets/eye.svg" alt="Hide All Markings" width="20" height="20" /> | **Hide All Markings** (`F5`) | Non-destructively hides or restores all markings on screen (switches between open-eye and closed-eye icons) without affecting active tool selection, per-category hide flags, or Undo/Redo history. |
 | <img src="ospr/assets/undo.svg" alt="Undo" width="20" height="20" /> | **Undo** | Reverts the last draw, erase batch, or Clear All action. Dimmed when unavailable. |
 | <img src="ospr/assets/redo.svg" alt="Redo" width="20" height="20" /> | **Redo** | Reapplies the last undone action. Automatically cleared when any new action starts. |
@@ -161,11 +165,21 @@ On multi-monitor setups, passive crosshair previews, stamped crosshairs (from `2
 
 ![OSPR dual-monitor synthetic grid showing 2 px, 50 px, and 3600 px crosshairs stamped on Monitor 1 clipped cleanly at the Monitor 1 / Monitor 2 seam with zero bleed](docs/images/guide/07-single-screen-crosshair-bounds.png)
 
-### 8. Radius-Based Eraser & Undo / Redo History (`F3`)
+### 8. Whole-Stroke Eraser & Undo / Redo History (`F3`)
 
-Select **Eraser** to display a dashed red `18 px` hit-radius ring around the pointer. Click or drag across any visible stroke—freehand curves, straight lines, rulers, or crosshairs on the active monitor—to sweep them away as a **single undoable batch**. Click **Undo** or **Redo** on the toolbar (intentionally button-only so `Ctrl+Z`/`Ctrl+Y` stay free for underlying apps), or press **`F3`** / **Clear All** to clear the canvas as one reversible command.
+Select **Eraser (Whole Stroke)** (distinguished by the three-star eraser icon) to display a dashed red `18 px` hit-radius ring around the pointer. Click or drag across any visible stroke—freehand curves, straight lines, rulers, or crosshairs on the active monitor—to sweep them away as a **single undoable batch**. Click **Undo** or **Redo** on the toolbar (intentionally button-only so `Ctrl+Z`/`Ctrl+Y` stay free for underlying apps), or press **`F3`** / **Clear All** to clear the canvas as one reversible command.
 
-![OSPR Eraser workflow showing the 18 px dashed red cursor ring sweeping across mixed strokes on the left and the cleanly erased canvas ready for single-click Undo on the right](docs/images/guide/08-eraser-and-undo-redo.png)
+![OSPR Whole-Stroke Eraser workflow with the three-star eraser icon active, 18 px dashed red cursor ring sweeping across mixed strokes on the left, and deleted whole strokes ready for single-click Undo on the right](docs/images/guide/08-eraser-and-undo-redo.png)
+
+### 9. Partial-Stroke Section Eraser & Radius Controls
+
+Select **Section Eraser** (the original eraser icon, directly below the three-star **Whole-Stroke Eraser** button) to display a dual amber/white preview ring (default `12 px`). Dragging sweeps a continuous capsule across visible freehand curves, straight lines, axis-aligned rulers, and crosshairs—materializing crosshairs into bounded `CrosshairSegmentStroke` segments while preserving monitor bounds, live opacity, and visibility toggles—with zero scalloped remnants, committing every split in a drag as a single undoable `ReplaceStrokesCommand`. Resize the radius smoothly between **`2 px` and `200 px`** using any of three synced controls:
+
+- **Right-click UI slider:** Right-click **Section Eraser** on the toolbar to open the left-anchored **Section Eraser Radius** slider flyout without toggling the active tool (`Esc` dismisses).
+- **Mouse-wheel scroll:** While **Section Eraser** is active, scroll the mouse wheel *(without `Ctrl`)* to adjust the radius in `±2 px` steps.
+- **`Alt + Right-Click` drag:** While **Section Eraser** is active, hold `Alt` + Right-Click and drag **outward** to enlarge or **inward** to shrink the preview ring live without erasing strokes (`Esc` cancels and restores the starting radius).
+
+![OSPR Section Eraser workflow comparing the default 12 px dual amber/white ring and sweep path on the left with clean partial vector cuts, materialized crosshair segments, resized 34 px ring, and open Section Eraser Radius slider next to both distinct eraser icons on the right](docs/images/guide/09-section-eraser-and-radius-controls.png)
 
 ## Platform Caveats
 

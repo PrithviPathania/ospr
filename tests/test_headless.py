@@ -26,21 +26,27 @@ from ospr.history import (
     ClearAllStrokesCommand,
     EraseStrokesCommand,
     HistoryManager,
+    ReplaceStrokesCommand,
     UndoRedoHistory,
 )
 from ospr.hotkeys import HotkeyBindings
 from ospr.models import (
     AxisAlignedRulerStroke,
+    CrosshairSegmentStroke,
     FreehandStroke,
     FullscreenCrosshairStroke,
     StraightLineStroke,
+)
+from ospr.models.stroke_geometry import (
+    subtract_capsule_from_segment,
+    subtract_capsule_from_stroke,
 )
 from ospr.overlay.screen_drawing_overlay_window import (
     MarkingVisibilityState,
     ScreenDrawingOverlayWindow,
 )
 from ospr.toolbar.tool_context_popup import compute_left_anchored_popup_position
-from ospr.tools.eraser_tool import EraserTool
+from ospr.tools.eraser_tool import DEFAULT_ERASER_RADIUS, EraserTool
 from ospr.tools.fullscreen_crosshair_tool import (
     CROSSHAIR_ZOOM_LEVELS,
     DEFAULT_CROSSHAIR_OPACITY,
@@ -48,6 +54,12 @@ from ospr.tools.fullscreen_crosshair_tool import (
     opacity_percent_to_alpha,
 )
 from ospr.tools.ruler_tool import RulerMeasurement, RulerTool
+from ospr.tools.section_eraser_tool import (
+    DEFAULT_SECTION_ERASER_RADIUS,
+    MAX_SECTION_ERASER_RADIUS,
+    MIN_SECTION_ERASER_RADIUS,
+    SectionEraserTool,
+)
 
 # ---------------------------------------------------------------------------
 # 1. Angle-Snapping Math
@@ -1094,3 +1106,515 @@ class TestSingleScreenCrosshairBoundsHeadless:
         )
         assert lh.width() == 800
         assert lv.height() == 300
+
+
+# ---------------------------------------------------------------------------
+# 11. Partial-Stroke (Section) Radius Eraser & Capsule Splitting (ADR 4)
+# ---------------------------------------------------------------------------
+
+
+class TestPartialStrokeSectionEraserHeadless:
+    """Headless tests for vector capsule splitting, ReplaceStrokesCommand, and SectionEraserTool."""
+
+    def test_subtract_capsule_from_segment_two_one_zero_miss_and_outward_rounding(
+        self,
+    ) -> None:
+        # Miss returns None
+        assert (
+            subtract_capsule_from_segment(
+                QPoint(0, 100),
+                QPoint(200, 100),
+                QPoint(100, 200),
+                QPoint(100, 200),
+                12.0,
+            )
+            is None
+        )
+
+        # Center circle cut yields 2 fragments strictly outside radius (repeat-click no-op)
+        two = subtract_capsule_from_segment(
+            QPoint(0, 100), QPoint(200, 100), QPoint(100, 100), QPoint(100, 100), 12.4
+        )
+        assert two is not None and len(two) == 2
+        assert two[0] == (QPoint(0, 100), QPoint(87, 100))
+        assert two[1] == (QPoint(113, 100), QPoint(200, 100))
+        for seg_start, seg_end in two:
+            assert (
+                StraightLineStroke(seg_start, seg_end).hit_test(QPoint(100, 100), 12.4)
+                is False
+            )
+
+        # Exact integer boundary rounds strictly outward so hit_test returns False
+        exact = subtract_capsule_from_segment(
+            QPoint(0, 100), QPoint(200, 100), QPoint(100, 100), QPoint(100, 100), 12.0
+        )
+        assert exact == [
+            (QPoint(0, 100), QPoint(87, 100)),
+            (QPoint(113, 100), QPoint(200, 100)),
+        ]
+
+        # Trimming end yields 1 fragment
+        one = subtract_capsule_from_segment(
+            QPoint(0, 100), QPoint(100, 100), QPoint(100, 100), QPoint(100, 100), 12.0
+        )
+        assert one == [(QPoint(0, 100), QPoint(87, 100))]
+
+        # Fully covered segment yields 0 fragments
+        zero = subtract_capsule_from_segment(
+            QPoint(95, 100), QPoint(105, 100), QPoint(100, 100), QPoint(100, 100), 12.0
+        )
+        assert zero == []
+
+        # Discards < 1 px stub left at boundary
+        stub = subtract_capsule_from_segment(
+            QPoint(87, 100), QPoint(200, 100), QPoint(100, 100), QPoint(100, 100), 12.0
+        )
+        assert stub == [(QPoint(113, 100), QPoint(200, 100))]
+
+        # Exact tangent touch nicks cleanly and stays strictly outside radius
+        tangent = subtract_capsule_from_segment(
+            QPoint(0, 100), QPoint(200, 100), QPoint(100, 112), QPoint(100, 112), 12.0
+        )
+        assert tangent is not None and len(tangent) == 2
+        assert tangent[0] == (QPoint(0, 100), QPoint(99, 100))
+        assert tangent[1] == (QPoint(101, 100), QPoint(200, 100))
+
+    def test_fast_drag_capsule_sweep_leaves_no_scalloped_beads(self) -> None:
+        # Sweep fast from (50, 80) to (350, 80) parallel to a line at y=86 with radius=12
+        # (well within capsule, even though discrete circle stepping would leave gaps on diagonal leaps)
+        line = StraightLineStroke(QPoint(0, 86), QPoint(400, 86))
+        result = subtract_capsule_from_stroke(
+            line, QPoint(50, 80), QPoint(350, 80), 12.0
+        )
+        assert result.modified is True
+        assert len(result.fragments) == 2
+        left_frag, right_frag = result.fragments
+        assert isinstance(left_frag, StraightLineStroke)
+        assert isinstance(right_frag, StraightLineStroke)
+        # Entire swept horizontal span [50..350] removed in one clean cut (zero beads inside!)
+        assert left_frag.end_point.x() < 50
+        assert right_frag.start_point.x() > 350
+
+        # Also sweep diagonally across a vertical line across a 500px jump
+        vline = StraightLineStroke(QPoint(200, 0), QPoint(200, 400))
+        v_result = subtract_capsule_from_stroke(
+            vline, QPoint(0, 0), QPoint(400, 400), 10.0
+        )
+        assert v_result.modified is True
+        assert len(v_result.fragments) == 2
+
+    def test_straight_line_and_ruler_splitting_preserves_axis_and_orientation(
+        self,
+    ) -> None:
+        # Horizontal straight line -> 2 / 1 / 0 fragments
+        h_line = StraightLineStroke(QPoint(0, 100), QPoint(200, 100))
+        r2 = subtract_capsule_from_stroke(
+            h_line, QPoint(100, 100), QPoint(100, 100), 10.0
+        )
+        assert r2.modified is True
+        assert len(r2.fragments) == 2
+        assert all(isinstance(f, StraightLineStroke) for f in r2.fragments)
+
+        r1 = subtract_capsule_from_stroke(
+            h_line, QPoint(200, 100), QPoint(200, 100), 10.0
+        )
+        assert r1.modified is True
+        assert len(r1.fragments) == 1
+
+        r0 = subtract_capsule_from_stroke(
+            h_line, QPoint(100, 100), QPoint(100, 100), 120.0
+        )
+        assert r0.modified is True
+        assert r0.fragments == ()
+
+        # Horizontal ruler keeps locked y and is_vertical=False
+        h_ruler = AxisAlignedRulerStroke(
+            QPoint(20, 150), QPoint(220, 150), is_vertical=False
+        )
+        hr = subtract_capsule_from_stroke(
+            h_ruler, QPoint(120, 153), QPoint(120, 153), 12.0
+        )
+        assert hr.modified is True
+        assert len(hr.fragments) == 2
+        for frag in hr.fragments:
+            assert isinstance(frag, AxisAlignedRulerStroke)
+            assert frag.is_vertical is False
+            assert frag.start_point.y() == 150
+            assert frag.end_point.y() == 150
+            assert frag.pixel_distance < h_ruler.pixel_distance
+
+        # Vertical ruler keeps locked x and is_vertical=True
+        v_ruler = AxisAlignedRulerStroke(
+            QPoint(300, 20), QPoint(300, 220), is_vertical=True
+        )
+        vr = subtract_capsule_from_stroke(
+            v_ruler, QPoint(304, 120), QPoint(304, 120), 12.0
+        )
+        assert vr.modified is True
+        assert len(vr.fragments) == 2
+        for frag in vr.fragments:
+            assert isinstance(frag, AxisAlignedRulerStroke)
+            assert frag.is_vertical is True
+            assert frag.start_point.x() == 300
+            assert frag.end_point.x() == 300
+
+    def test_freehand_multi_cut_sparse_two_point_discard_and_dirty_rect(self) -> None:
+        # Multi-point polyline cut twice in one fast vertical sweep across a U-shape
+        u_shape = FreehandStroke(
+            points=(
+                QPoint(50, 50),
+                QPoint(250, 50),
+                QPoint(250, 150),
+                QPoint(50, 150),
+            )
+        )
+        result = subtract_capsule_from_stroke(
+            u_shape, QPoint(150, 20), QPoint(150, 180), 12.0
+        )
+        # Cutting both arms of a U-shape yields 3 fragments: top-left, middle C, bottom-left
+        assert result.modified is True
+        assert len(result.fragments) == 3
+        for frag in result.fragments:
+            assert isinstance(frag, FreehandStroke)
+            assert len(frag.points) >= 2
+            assert not frag.painter_path.isEmpty()
+            assert frag.hit_test(QPoint(150, 50), 12.0) is False
+            assert frag.hit_test(QPoint(150, 150), 12.0) is False
+        # Dirty rect expands to adjacent segment bounds for Bezier safety
+        assert result.dirty_rect.contains(QPoint(50, 50))
+        assert result.dirty_rect.contains(QPoint(250, 150))
+
+        # Sparse 2-point FreehandStroke splits cleanly into 2 valid >= 2-point strokes
+        sparse = FreehandStroke(points=(QPoint(0, 100), QPoint(200, 100)))
+        sparse_res = subtract_capsule_from_stroke(
+            sparse, QPoint(100, 100), QPoint(100, 100), 12.0
+        )
+        assert sparse_res.modified is True
+        assert len(sparse_res.fragments) == 2
+        for frag in sparse_res.fragments:
+            assert isinstance(frag, FreehandStroke)
+            assert len(frag.points) == 2
+
+        # Short stroke leaving only < 2-point / sub-pixel stub discards degenerate remnants
+        tiny = FreehandStroke(points=(QPoint(95, 100), QPoint(105, 100)))
+        tiny_res = subtract_capsule_from_stroke(
+            tiny, QPoint(100, 100), QPoint(100, 100), 12.0
+        )
+        assert tiny_res.modified is True
+        assert tiny_res.fragments == ()
+
+        # Regression: discarded <1 px left stub on a middle segment must NOT bridge gap
+        bridge_check = FreehandStroke(
+            points=(QPoint(0, 100), QPoint(87, 100), QPoint(200, 100))
+        )
+        bridge_res = subtract_capsule_from_stroke(
+            bridge_check, QPoint(100, 100), QPoint(100, 100), 12.0
+        )
+        assert bridge_res.modified is True
+        assert len(bridge_res.fragments) == 2
+        left_b, right_b = bridge_res.fragments
+        assert isinstance(left_b, FreehandStroke)
+        assert isinstance(right_b, FreehandStroke)
+        assert left_b.points[-1].x() == 87
+        assert right_b.points[0].x() == 113
+
+        # Duplicate consecutive points do not yield invalid strokes
+        dupes = FreehandStroke(
+            points=(QPoint(10, 100), QPoint(10, 100), QPoint(12, 100))
+        )
+        dupes_res = subtract_capsule_from_stroke(
+            dupes, QPoint(12, 100), QPoint(12, 100), 2.0
+        )
+        assert dupes_res.modified is True
+        assert dupes_res.fragments == ()
+
+    def test_crosshair_materialization_reslicing_and_monitor_bounds(self) -> None:
+        mon1 = QRect(0, 0, 400, 300)
+        crosshair = FullscreenCrosshairStroke(
+            center_point=QPoint(200, 150),
+            line_width=12,
+            screen_bounds=mon1,
+        )
+
+        # Hit on Monitor 2 must NOT materialize Monitor 1's crosshair (ADR 14)
+        miss_mon2 = subtract_capsule_from_stroke(
+            crosshair, QPoint(450, 150), QPoint(450, 150), 12.0
+        )
+        assert miss_mon2.modified is False
+        assert miss_mon2.fragments == (crosshair,)
+
+        # Regression (ADR 14): click just outside right + base_radius (399 + 12 = 411 -> 413)
+        # must still reject a wide 3600px crosshair despite capsule AABB margin
+        wide_mon1 = FullscreenCrosshairStroke(
+            center_point=QPoint(350, 150),
+            line_width=3600,
+            screen_bounds=mon1,
+        )
+        miss_edge = subtract_capsule_from_stroke(
+            wide_mon1, QPoint(413, 150), QPoint(413, 150), 12.0
+        )
+        assert miss_edge.modified is False
+        assert miss_edge.fragments == (wide_mon1,)
+
+        # Materializing/erasing wide crosshair keeps dirty_rect strictly inside Monitor 1
+        hit_wide = subtract_capsule_from_stroke(
+            FullscreenCrosshairStroke(
+                center_point=QPoint(350, 150),
+                line_width=50,
+                screen_bounds=mon1,
+            ),
+            QPoint(390, 150),
+            QPoint(390, 150),
+            12.0,
+        )
+        assert hit_wide.modified is True
+        assert mon1.contains(hit_wide.dirty_rect)
+
+        # Slicing a wide CrosshairSegmentStroke also keeps dirty_rect strictly inside Monitor 1
+        wide_seg = CrosshairSegmentStroke(
+            QPoint(0, 150), QPoint(399, 150), line_width=50, screen_bounds=mon1
+        )
+        hit_seg = subtract_capsule_from_stroke(
+            wide_seg, QPoint(390, 150), QPoint(390, 150), 12.0
+        )
+        assert hit_seg.modified is True
+        assert mon1.contains(hit_seg.dirty_rect)
+
+        # Negative or non-finite capsule radius is rejected explicitly
+        with pytest.raises(ValueError, match="non-negative"):
+            subtract_capsule_from_segment(
+                QPoint(0, 0), QPoint(10, 0), QPoint(5, 0), QPoint(5, 0), -2.0
+            )
+        with pytest.raises(ValueError, match="finite"):
+            subtract_capsule_from_stroke(
+                wide_seg, QPoint(5, 150), QPoint(5, 150), float("nan")
+            )
+
+        # Empty click inside Monitor 1 away from both arms must NOT materialize
+        miss_empty = subtract_capsule_from_stroke(
+            crosshair, QPoint(50, 50), QPoint(50, 50), 12.0
+        )
+        assert miss_empty.modified is False
+        assert miss_empty.fragments == (crosshair,)
+
+        # Cut right at center intersection -> 4 CrosshairSegmentStroke fragments
+        center_cut = subtract_capsule_from_stroke(
+            crosshair, QPoint(200, 150), QPoint(200, 150), 12.0
+        )
+        assert center_cut.modified is True
+        assert center_cut.materialized_crosshair is crosshair
+        assert len(center_cut.fragments) == 4
+        for seg in center_cut.fragments:
+            assert isinstance(seg, CrosshairSegmentStroke)
+            assert seg.line_width == 12
+            assert seg.screen_bounds == mon1
+            assert seg.hit_test(QPoint(200, 150), 12.0) is False
+
+        # Re-slicing one emitted segment works directly
+        first_seg = center_cut.fragments[0]
+        assert isinstance(first_seg, CrosshairSegmentStroke)
+        mid = QPoint(
+            (first_seg.start_point.x() + first_seg.end_point.x()) // 2,
+            (first_seg.start_point.y() + first_seg.end_point.y()) // 2,
+        )
+        resliced = subtract_capsule_from_stroke(first_seg, mid, mid, 12.0)
+        assert resliced.modified is True
+        assert len(resliced.fragments) == 2
+        assert all(isinstance(s, CrosshairSegmentStroke) for s in resliced.fragments)
+
+        # Legacy unbounded crosshair falls back to canvas_bounds when provided
+        legacy = FullscreenCrosshairStroke(center_point=QPoint(100, 100))
+        no_bounds = subtract_capsule_from_stroke(
+            legacy, QPoint(50, 100), QPoint(50, 100), 12.0, canvas_bounds=None
+        )
+        assert no_bounds.modified is False
+        with_bounds = subtract_capsule_from_stroke(
+            legacy,
+            QPoint(50, 100),
+            QPoint(50, 100),
+            12.0,
+            canvas_bounds=QRect(0, 0, 500, 400),
+        )
+        assert with_bounds.modified is True
+        assert len(with_bounds.fragments) == 3
+
+        # CrosshairSegmentStroke validation and visibility grouping (ADR 13)
+        with pytest.raises(ValueError, match="at least 1"):
+            CrosshairSegmentStroke(QPoint(0, 0), QPoint(10, 0), line_width=0)
+        with pytest.raises(ValueError, match="non-empty"):
+            CrosshairSegmentStroke(QPoint(0, 0), QPoint(10, 0), screen_bounds=QRect())
+
+        seg_sample = CrosshairSegmentStroke(
+            QPoint(0, 150), QPoint(100, 150), line_width=2, screen_bounds=mon1
+        )
+        assert MarkingVisibilityState().is_stroke_visible(seg_sample) is True
+        assert (
+            MarkingVisibilityState(hide_crosshairs=True).is_stroke_visible(seg_sample)
+            is False
+        )
+        assert (
+            MarkingVisibilityState(hide_all=True).is_stroke_visible(seg_sample) is False
+        )
+        assert (
+            MarkingVisibilityState(hide_pen=True, hide_rulers=True).is_stroke_visible(
+                seg_sample
+            )
+            is True
+        )
+        assert (
+            MarkingVisibilityState(hide_all=True, hide_crosshairs=True)
+            .unhidden_for_stroke(seg_sample)
+            .hide_crosshairs
+            is False
+        )
+
+    def test_chained_resplit_single_undo_redo_and_mid_drag_cancel(self) -> None:
+        history = UndoRedoHistory()
+        line = StraightLineStroke(QPoint(0, 100), QPoint(300, 100))
+        untouched = AxisAlignedRulerStroke(
+            QPoint(0, 300), QPoint(200, 300), is_vertical=False
+        )
+        history.add_stroke(line)
+        history.add_stroke(untouched)
+
+        committed: list[ReplaceStrokesCommand] = []
+        redo_cleared: list[bool] = []
+        tool = SectionEraserTool(
+            history=history,
+            radius=10.0,
+            on_command_committed=committed.append,
+            on_redo_cleared=lambda: redo_cleared.append(True),
+        )
+
+        # Populate redo stack to verify first split clears redo once
+        extra = StraightLineStroke(QPoint(0, 50), QPoint(50, 50))
+        history.add_stroke(extra)
+        history.undo()
+        assert history.can_redo is True
+
+        # Single drag cuts line at x=80 -> (left, right), then re-splits right at x=200!
+        tool.handle_mouse_press(QPoint(80, 100))
+        assert len(history.strokes) == 3  # 2 fragments + untouched
+        assert history.can_redo is False
+        assert redo_cleared == [True]
+
+        # Move off line (y=150) then back onto right fragment at x=200 to chain re-split
+        tool.handle_mouse_move(QPoint(80, 150))
+        tool.handle_mouse_move(QPoint(200, 150))
+        tool.handle_mouse_move(QPoint(200, 100))
+        assert len(history.strokes) == 4  # 3 fragments + untouched
+        tool.handle_mouse_release(QPoint(200, 100))
+
+        assert len(committed) == 1
+        cmd = committed[0]
+        assert isinstance(cmd, ReplaceStrokesCommand)
+        # Single undo restores original un-split line in exact original z-order
+        history.undo()
+        assert history.strokes == (line, untouched)
+        # Single redo restores all 3 split fragments
+        history.redo()
+        assert len(history.strokes) == 4
+        assert history.strokes[-1] is untouched
+
+        # Mid-drag cancel() commits already-split strokes so undo stays intact
+        tool.handle_mouse_press(QPoint(30, 100))
+        tool.cancel()
+        assert not tool.is_erasing
+        assert len(committed) == 2
+        history.undo()
+        assert len(history.strokes) == 4
+
+    def test_visibility_filtering_radius_validation_wheel_and_alt_right_resize(
+        self,
+    ) -> None:
+        history = UndoRedoHistory()
+        pen = StraightLineStroke(QPoint(0, 100), QPoint(200, 100))
+        ruler = AxisAlignedRulerStroke(QPoint(0, 100), QPoint(200, 100))
+        history.add_stroke(pen)
+        history.add_stroke(ruler)
+
+        state = MarkingVisibilityState(hide_rulers=True)
+        radius_events: list[float] = []
+        tool = SectionEraserTool(
+            history=history,
+            radius=DEFAULT_SECTION_ERASER_RADIUS,
+            on_radius_changed=radius_events.append,
+            is_stroke_visible=lambda s: state.is_stroke_visible(s),
+        )
+        assert tool.radius == DEFAULT_SECTION_ERASER_RADIUS == 12.0
+
+        # Hidden ruler stays intact while visible pen splits
+        tool.handle_mouse_press(QPoint(100, 100))
+        tool.handle_mouse_release(QPoint(100, 100))
+        assert len(history.strokes) == 3
+        assert history.strokes[-1] is ruler
+
+        # Radius validation and clamping
+        with pytest.raises(ValueError, match="strictly positive"):
+            SectionEraserTool(history=history, radius=0.0)
+        with pytest.raises(ValueError, match="strictly positive"):
+            SectionEraserTool(history=history, radius=-5.0)
+        with pytest.raises(ValueError, match="finite"):
+            tool.set_radius(float("nan"))
+        with pytest.raises(ValueError, match="finite"):
+            tool.set_radius(float("inf"))
+
+        assert tool.set_radius(0.5) is True
+        assert tool.radius == MIN_SECTION_ERASER_RADIUS == 2.0
+        assert tool.set_radius(500.0) is True
+        assert tool.radius == MAX_SECTION_ERASER_RADIUS == 200.0
+        assert tool.set_radius(200.0) is False
+
+        # Wheel delta accumulation and immediate reverse after clamping
+        assert tool.apply_wheel_delta(240) is False
+        assert tool.radius == 200.0
+        assert tool.pending_wheel_delta == 0
+        assert tool.apply_wheel_delta(-60) is False
+        assert tool.pending_wheel_delta == -60
+        assert tool.apply_wheel_delta(-60) is True
+        assert tool.radius == 198.0
+        assert tool.pending_wheel_delta == 0
+
+        # Alt + Right-Click drag: enlarge outward, shrink inward, no bounce past center, cancel reverts
+        tool.set_radius(30.0)
+        tool.begin_radius_resize(QPoint(200, 200))
+        assert tool.is_resizing_radius is True
+        assert tool.preview_center == QPoint(170, 200)
+
+        # Left-click press during resize must NOT erase
+        before_count = len(history.strokes)
+        tool.handle_mouse_press(QPoint(100, 100))
+        assert len(history.strokes) == before_count
+
+        # Drag outward -> enlarges
+        tool.update_radius_resize(QPoint(250, 200))
+        assert tool.radius == 80.0
+        # Drag inward -> shrinks
+        tool.update_radius_resize(QPoint(190, 200))
+        assert tool.radius == 20.0
+        # Drag past center to the left -> clamps to MIN without bouncing larger
+        tool.update_radius_resize(QPoint(120, 200))
+        assert tool.radius == MIN_SECTION_ERASER_RADIUS
+        # Cancel reverts to starting radius (30.0)
+        tool.cancel()
+        assert tool.is_resizing_radius is False
+        assert tool.radius == 30.0
+
+        # Normal end keeps updated radius
+        tool.begin_radius_resize(QPoint(200, 200))
+        tool.update_radius_resize(QPoint(230, 200))
+        tool.end_radius_resize(QPoint(230, 200))
+        assert tool.is_resizing_radius is False
+        assert tool.radius == 60.0
+        assert len(radius_events) > 0
+
+    def test_whole_stroke_eraser_set_radius_and_default_constant(self) -> None:
+        history = UndoRedoHistory()
+        eraser = EraserTool(history=history)
+        assert eraser.radius == DEFAULT_ERASER_RADIUS == 18.0
+        eraser.set_radius(24.5)
+        assert eraser.radius == 24.5
+        with pytest.raises(ValueError, match="strictly positive"):
+            eraser.set_radius(0.0)
+        with pytest.raises(ValueError, match="strictly positive"):
+            eraser.set_radius(float("nan"))

@@ -123,6 +123,12 @@ class OsprApplication:
         self._screen_drawing_overlay_window.crosshair_opacity_changed.connect(
             self._floating_toolbar_window.set_crosshair_opacity
         )
+        self._floating_toolbar_window.section_eraser_radius_changed.connect(
+            self._screen_drawing_overlay_window.set_section_eraser_radius
+        )
+        self._screen_drawing_overlay_window.section_eraser_radius_changed.connect(
+            self._floating_toolbar_window.set_section_eraser_radius
+        )
         self._floating_toolbar_window.hide_all_toggled.connect(
             self._screen_drawing_overlay_window.set_hide_all
         )
@@ -156,6 +162,9 @@ class OsprApplication:
         )
         self._floating_toolbar_window.set_crosshair_opacity(
             self._screen_drawing_overlay_window.crosshair_opacity
+        )
+        self._floating_toolbar_window.set_section_eraser_radius(
+            self._screen_drawing_overlay_window.section_eraser_radius
         )
         self._floating_toolbar_window.set_visibility_state(
             self._screen_drawing_overlay_window.visibility

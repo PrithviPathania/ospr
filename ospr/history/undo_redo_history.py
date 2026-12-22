@@ -10,6 +10,7 @@ from ospr.history.commands import (
     ClearAllStrokesCommand,
     EraseStrokesCommand,
     HistoryCommand,
+    ReplaceStrokesCommand,
 )
 
 if TYPE_CHECKING:
@@ -139,6 +140,43 @@ class UndoRedoHistory:
         if not command.erased_strokes:
             return None
 
+        self._undo_stack.append(command)
+        self._redo_stack.clear()
+        return command
+
+    def replace_strokes_live(self, updated_strokes: Sequence[Stroke]) -> None:
+        """Replace active strokes live during an interactive section-eraser drag.
+
+        The caller snapshots ``strokes`` prior to the first mutation and commits
+        a single ``ReplaceStrokesCommand`` via ``replace_strokes()`` on release
+        or ``cancel()``.
+        """
+        self._strokes[:] = list(updated_strokes)
+
+    def replace_strokes(
+        self,
+        before_strokes: Sequence[Stroke],
+        after_strokes: Sequence[Stroke],
+        *,
+        affected_strokes: Sequence[Stroke] | None = None,
+    ) -> ReplaceStrokesCommand | None:
+        """Create and push a ``ReplaceStrokesCommand`` unless both snapshots match.
+
+        Returns:
+            The executed ``ReplaceStrokesCommand``, or None if no stroke changed.
+        """
+        if len(before_strokes) == len(after_strokes) and all(
+            a is b for a, b in zip(before_strokes, after_strokes)
+        ):
+            return None
+
+        command: ReplaceStrokesCommand = ReplaceStrokesCommand(
+            self._strokes,
+            before_strokes,
+            after_strokes,
+            affected_strokes=affected_strokes,
+        )
+        command.execute()
         self._undo_stack.append(command)
         self._redo_stack.clear()
         return command

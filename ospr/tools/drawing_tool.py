@@ -16,6 +16,7 @@ class ToolType(Enum):
     RULER = "ruler"
     CROSSHAIR = "crosshair"
     ERASER = "eraser"
+    SECTION_ERASER = "section_eraser"
 
 
 class DrawingTool(ABC):
