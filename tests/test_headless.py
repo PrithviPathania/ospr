@@ -15,11 +15,17 @@ Covers:
 
 from __future__ import annotations
 
+import ast
+import getpass
+import json
 import math
+import socket
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from pynput import keyboard
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, QStandardPaths, Qt
 
 from ospr.history import (
     AddStrokeCommand,
@@ -49,6 +55,29 @@ from ospr.models.stroke_geometry import (
 from ospr.overlay.screen_drawing_overlay_window import (
     MarkingVisibilityState,
     ScreenDrawingOverlayWindow,
+)
+from ospr.settings import (
+    COPYRIGHT_NOTICE,
+    DEPLOYMENT_AND_PLATFORM_TEXT,
+    GPL_LEGAL_NOTICE,
+    HOME_PAGE_URL,
+    MAX_SETTINGS_FILE_BYTES,
+    PRIVACY_CONTACT,
+    SETTINGS_BACKUP_SUFFIX,
+    SETTINGS_SCHEMA_VERSION,
+    SOURCE_REPOSITORY_URL,
+    AppSettings,
+    SettingsManager,
+    SettingsStore,
+    ThemeMode,
+    ToolbarSize,
+    build_keybind_groups,
+    build_privacy_and_pipa_text,
+    format_runtime_summary,
+    format_version_label,
+    get_user_config_dir,
+    load_license_text,
+    load_third_party_notices_text,
 )
 from ospr.toolbar.tool_context_popup import compute_left_anchored_popup_position
 from ospr.tools.eraser_tool import DEFAULT_ERASER_RADIUS, EraserTool
@@ -1862,3 +1891,371 @@ class TestPenAndRulerStrokeSizingHeadless:
         assert len(committed) == 1
         assert committed[0].line_width == tool.line_width
         assert committed[0].line_width > 24
+
+
+# ---------------------------------------------------------------------------
+# 10. Settings Persistence & Reactive Manager (ADR 5)
+# ---------------------------------------------------------------------------
+
+
+class TestSettingsModelsAndPersistence:
+    """Headless unit tests for AppSettings, SettingsStore, and SettingsManager."""
+
+    def test_app_settings_defaults_immutability_and_validation(self) -> None:
+        defaults = AppSettings()
+        assert defaults.schema_version == SETTINGS_SCHEMA_VERSION == 1
+        assert defaults.theme is ThemeMode.DARK
+        assert defaults.toolbar_size is ToolbarSize.MEDIUM
+
+        with pytest.raises(AttributeError):
+            defaults.theme = ThemeMode.LIGHT  # type: ignore[misc]
+
+        with pytest.raises(TypeError, match="schema_version"):
+            AppSettings(schema_version=True)
+        with pytest.raises(TypeError, match="schema_version"):
+            AppSettings(schema_version="1")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="schema_version"):
+            AppSettings(schema_version=0)
+        with pytest.raises(TypeError, match="theme"):
+            AppSettings(theme="dark")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="toolbar_size"):
+            AppSettings(toolbar_size="medium")  # type: ignore[arg-type]
+
+    def test_store_lazy_directory_creation_and_atomic_round_trip(
+        self, tmp_path: Path
+    ) -> None:
+        config_dir = tmp_path / "nested" / "OSPR"
+        config_path = config_dir / "settings.json"
+        store = SettingsStore(config_path=config_path)
+
+        # load() must never create missing directories or files
+        loaded_missing = store.load()
+        assert loaded_missing == AppSettings()
+        assert not config_dir.exists()
+        assert not config_path.exists()
+
+        # save() lazily creates the directory, writes formatted JSON atomically,
+        # and leaves zero temporary files behind
+        custom = AppSettings(theme=ThemeMode.LIGHT, toolbar_size=ToolbarSize.LARGE)
+        assert store.save(custom) is True
+        assert config_dir.is_dir()
+        assert config_path.is_file()
+        leftover_temps = list(config_dir.glob("*.tmp"))
+        assert leftover_temps == []
+
+        raw_text = config_path.read_text(encoding="utf-8")
+        assert json.loads(raw_text) == {
+            "schema_version": 1,
+            "theme": "light",
+            "toolbar_size": "large",
+        }
+        assert store.load() == custom
+
+    def test_store_ignores_unknown_keys_and_falls_back_per_field(
+        self, tmp_path: Path
+    ) -> None:
+        config_path = tmp_path / "settings.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 99,
+                    "theme": "light",
+                    "toolbar_size": "extra_large",
+                    "future_unshipped_setting": {"nested": [1, 2, 3]},
+                }
+            ),
+            encoding="utf-8",
+        )
+        store = SettingsStore(config_path=config_path)
+        loaded = store.load()
+        assert loaded == AppSettings(
+            schema_version=1,
+            theme=ThemeMode.LIGHT,
+            toolbar_size=ToolbarSize.EXTRA_LARGE,
+        )
+
+        # Partial invalid field falls back only for the invalid field
+        config_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": False,
+                    "theme": "invalid-theme",
+                    "toolbar_size": "small",
+                }
+            ),
+            encoding="utf-8",
+        )
+        partial = store.load()
+        assert partial == AppSettings(
+            schema_version=1,
+            theme=ThemeMode.DARK,
+            toolbar_size=ToolbarSize.SMALL,
+        )
+
+    def test_store_rejects_oversized_file_beyond_256_kib(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "settings.json"
+        oversized_payload = (
+            '{"theme": "light", "pad": "'
+            + ("x" * (MAX_SETTINGS_FILE_BYTES + 128))
+            + '"}'
+        )
+        config_path.write_text(oversized_payload, encoding="utf-8")
+
+        store = SettingsStore(config_path=config_path)
+        assert store.load() == AppSettings()
+        # Must not clobber or create a backup for oversized files
+        assert config_path.stat().st_size > MAX_SETTINGS_FILE_BYTES
+        assert not Path(f"{config_path}{SETTINGS_BACKUP_SUFFIX}").exists()
+
+    def test_store_corrupt_json_utf8_and_non_dict_preserve_single_backup(
+        self, tmp_path: Path
+    ) -> None:
+        config_path = tmp_path / "settings.json"
+        backup_path = Path(f"{config_path}{SETTINGS_BACKUP_SUFFIX}")
+        store = SettingsStore(config_path=config_path)
+
+        # 1. Malformed JSON syntax
+        bad_json = b'{"theme": "light", broken'
+        config_path.write_bytes(bad_json)
+        assert store.load() == AppSettings()
+        assert backup_path.is_file()
+        assert backup_path.read_bytes() == bad_json
+
+        # 2. Invalid UTF-8 bytes overwrites the single .bak file
+        bad_utf8 = b"\xff\xfe\xfd"
+        config_path.write_bytes(bad_utf8)
+        assert store.load() == AppSettings()
+        assert backup_path.read_bytes() == bad_utf8
+        assert list(tmp_path.glob("settings.json.bak*")) == [backup_path]
+
+        # 3. Valid JSON that is not an object (e.g., JSON list)
+        non_dict = b'["not", "a", "dict"]'
+        config_path.write_bytes(non_dict)
+        assert store.load() == AppSettings()
+        assert backup_path.read_bytes() == non_dict
+
+        # 4. Directory at settings.json path falls back cleanly without crashing
+        dir_as_file = tmp_path / "dir_settings.json"
+        dir_as_file.mkdir()
+        assert SettingsStore(config_path=dir_as_file).load() == AppSettings()
+
+    def test_empty_app_config_location_uses_safe_memory_only_mode(self) -> None:
+        with patch.object(QStandardPaths, "writableLocation", return_value=""):
+            assert get_user_config_dir() is None
+            store = SettingsStore()
+            assert store.is_memory_only is True
+            assert store.config_path is None
+            assert store.config_dir is None
+            assert store.load() == AppSettings()
+            assert store.save(AppSettings(theme=ThemeMode.LIGHT)) is False
+
+            manager = SettingsManager(store=store)
+            emitted: list[AppSettings] = []
+            manager.settings_changed.connect(emitted.append)
+            updated = manager.update(theme=ThemeMode.LIGHT)
+            assert updated.theme is ThemeMode.LIGHT
+            assert len(emitted) == 1
+
+    def test_settings_manager_noop_suppression_reset_preserves_presets_and_history(
+        self, tmp_path: Path
+    ) -> None:
+        config_dir = tmp_path / "OSPR"
+        config_path = config_dir / "settings.json"
+        presets_dir = config_dir / "presets"
+        presets_dir.mkdir(parents=True)
+        preset_file = presets_dir / "slot_01.ospr.json"
+        preset_file.write_text('{"strokes": []}', encoding="utf-8")
+
+        store = SettingsStore(config_path=config_path)
+        manager = SettingsManager(store=store)
+        history = UndoRedoHistory()
+        history.add_stroke(
+            StraightLineStroke(start_point=QPoint(10, 10), end_point=QPoint(90, 10))
+        )
+
+        emitted: list[AppSettings] = []
+        manager.settings_changed.connect(emitted.append)
+
+        # No-op update does not write to disk or emit signal
+        assert manager.update() == AppSettings()
+        assert manager.update(theme=ThemeMode.DARK) == AppSettings()
+        assert not config_path.exists()
+        assert emitted == []
+
+        # Actual change persists and emits once
+        updated = manager.update(
+            theme=ThemeMode.LIGHT,
+            toolbar_size=ToolbarSize.SMALL,
+        )
+        assert updated.theme is ThemeMode.LIGHT
+        assert updated.toolbar_size is ToolbarSize.SMALL
+        assert config_path.is_file()
+        assert len(emitted) == 1
+
+        # Repeating same values suppresses write/signal
+        mtime_before = config_path.stat().st_mtime_ns
+        assert manager.update(theme=ThemeMode.LIGHT) == updated
+        assert len(emitted) == 1
+        assert config_path.stat().st_mtime_ns == mtime_before
+
+        # Reset restores defaults, preserves presets/slot_01.ospr.json, and leaves history untouched
+        reset = manager.reset_to_defaults()
+        assert reset == AppSettings()
+        assert len(emitted) == 2
+        assert store.load() == AppSettings()
+        assert preset_file.is_file()
+        assert preset_file.read_text(encoding="utf-8") == '{"strokes": []}'
+        assert len(history.strokes) == 1
+        assert history.can_undo is True
+        assert history.can_redo is False
+
+        # Second reset is a no-op
+        assert manager.reset_to_defaults() == AppSettings()
+        assert len(emitted) == 2
+
+
+# ---------------------------------------------------------------------------
+# 11. Bundled Legal Resources, Keybinds Reference & Security Posture (ADR 6)
+# ---------------------------------------------------------------------------
+
+
+class TestBundledLegalAssetsAndKeybindsInfo:
+    """Headless verification of ADR 6 legal resources, About metadata, and Keybinds."""
+
+    def test_bundled_license_matches_repository_root_byte_for_byte(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        root_license = repo_root / "LICENSE"
+        bundled_license = repo_root / "ospr" / "assets" / "legal" / "LICENSE.txt"
+        assert bundled_license.is_file()
+        if root_license.is_file():
+            assert bundled_license.read_bytes() == root_license.read_bytes()
+
+        loaded = load_license_text()
+        assert "GNU GENERAL PUBLIC LICENSE" in loaded
+        assert "Version 3, 29 June 2007" in loaded
+
+    def test_third_party_notices_and_missing_resource_fallback(self) -> None:
+        notices = load_third_party_notices_text()
+        assert "PySide6-Essentials" in notices
+        assert "shiboken6" in notices
+        assert "pynput" in notices
+        assert "six" in notices
+        assert "MIT License" in notices
+
+        with patch(
+            "ospr.settings.about_info.files",
+            side_effect=OSError("simulated missing package"),
+        ):
+            assert "unavailable" in load_license_text().lower()
+            assert "unavailable" in load_third_party_notices_text().lower()
+
+    def test_about_metadata_website_link_pipa_and_privacy_safe_runtime(
+        self, tmp_path: Path
+    ) -> None:
+        assert HOME_PAGE_URL == "https://ospr-web.vercel.app/"
+        assert SOURCE_REPOSITORY_URL == "https://github.com/PrithviPathania/ospr"
+        assert COPYRIGHT_NOTICE
+        assert PRIVACY_CONTACT
+        assert "ABSOLUTELY NO WARRANTY" in GPL_LEGAL_NOTICE
+        assert HOME_PAGE_URL in GPL_LEGAL_NOTICE
+        assert SOURCE_REPOSITORY_URL in GPL_LEGAL_NOTICE
+        assert "UIPI" in DEPLOYMENT_AND_PLATFORM_TEXT
+        assert "Accessibility" in DEPLOYMENT_AND_PLATFORM_TEXT
+        assert "Wayland" in DEPLOYMENT_AND_PLATFORM_TEXT
+        assert "Corresponding Source" in DEPLOYMENT_AND_PLATFORM_TEXT
+
+        pipa_text = build_privacy_and_pipa_text(tmp_path)
+        assert str(tmp_path) in pipa_text
+        assert "strictly offline" in pipa_text.lower()
+        assert "F1–F8" in pipa_text
+        assert "not constitute formal legal advice" in pipa_text.lower()
+        assert PRIVACY_CONTACT in pipa_text
+
+        pipa_memory = build_privacy_and_pipa_text(None)
+        assert "memory-only" in pipa_memory.lower()
+
+        assert format_version_label().startswith("v")
+        runtime_summary = format_runtime_summary()
+        assert "OSPR " in runtime_summary
+        assert "GPL-3.0-only" in runtime_summary
+        hostname = socket.gethostname()
+        username = getpass.getuser()
+        if hostname and len(hostname) > 3:
+            assert hostname not in runtime_summary
+        if username and len(username) > 3:
+            assert username not in runtime_summary
+
+    def test_keybind_groups_cover_all_registered_hotkeys_and_controls(self) -> None:
+        groups = build_keybind_groups()
+        assert [group.title for group in groups] == [
+            "Global Hotkeys",
+            "Canvas & Tool Controls",
+            "Toolbar & Flyout Controls",
+        ]
+
+        global_shortcuts = [entry.shortcut for entry in groups[0].entries]
+        assert global_shortcuts == ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"]
+
+        all_text = "\n".join(
+            f"{entry.shortcut} | {entry.scope} | {entry.action}"
+            for group in groups
+            for entry in group.entries
+        )
+        for required_token in (
+            "Shift + Left-Drag",
+            "Scroll (no Ctrl)",
+            "Alt + Right-Drag",
+            "Ctrl + Scroll",
+            "Right-Click",
+            "Escape",
+            "Pen Size",
+            "Ruler Size",
+            "Crosshair Opacity",
+            "Section Eraser",
+        ):
+            assert required_token in all_text
+
+        custom = HotkeyBindings(toggle_drawing=keyboard.Key.f9)
+        custom_groups = build_keybind_groups(custom)
+        assert custom_groups[0].entries[0].shortcut == "F9"
+
+    def test_settings_package_forbids_disallowed_apis(self) -> None:
+        settings_dir = Path(__file__).resolve().parent.parent / "ospr" / "settings"
+        forbidden_names = {
+            "QSettings",
+            "QWebEngineView",
+            "winreg",
+            "pickle",
+            "marshal",
+            "yaml",
+            "urllib",
+            "requests",
+            "httpx",
+            "socket",
+            "subprocess",
+            "eval",
+            "exec",
+        }
+        for py_file in settings_dir.glob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        root_mod = alias.name.split(".")[0]
+                        assert root_mod not in forbidden_names, (
+                            f"Forbidden import {alias.name} in {py_file.name}"
+                        )
+                elif isinstance(node, ast.ImportFrom):
+                    if node.module:
+                        root_mod = node.module.split(".")[0]
+                        assert root_mod not in forbidden_names, (
+                            f"Forbidden import from {node.module} in {py_file.name}"
+                        )
+                    for alias in node.names:
+                        assert alias.name not in forbidden_names, (
+                            f"Forbidden symbol {alias.name} in {py_file.name}"
+                        )
+                elif isinstance(node, ast.Name):
+                    assert node.id not in forbidden_names, (
+                        f"Forbidden name {node.id} in {py_file.name}"
+                    )

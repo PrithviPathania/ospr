@@ -8,8 +8,8 @@ This directory contains Architecture Decision Records proposing upcoming feature
 | [ADR 2](0002-crosshair-ctrl-scroll-zoom.md) | Crosshair Ctrl+scroll line zoom | Implemented |
 | [ADR 3](0003-toolbar-tool-deselection.md) | Toolbar tool deselection and standby return | Implemented |
 | [ADR 4](0004-partial-stroke-section-eraser.md) | Partial-stroke (section) radius eraser | Implemented |
-| [ADR 5](0005-settings-dialog-and-persistence.md) | Settings dialog and persistent configuration foundation | Proposed |
-| [ADR 6](0006-about-license-deployment-and-pipa.md) | About section with license, deployment requirements, and PIPA notice | Proposed |
+| [ADR 5](0005-settings-dialog-and-persistence.md) | Settings dialog and persistent configuration foundation | Implemented |
+| [ADR 6](0006-about-license-deployment-and-pipa.md) | About section with license, deployment requirements, and PIPA notice | Implemented |
 | [ADR 7](0007-dark-and-light-mode-toggle.md) | Dark and light mode theme toggle | Proposed |
 | [ADR 8](0008-configurable-toolbar-size.md) | Configurable toolbar size and responsive clamping | Proposed |
 | [ADR 9](0009-version-and-build-display.md) | Application version and build information display | Proposed |
@@ -20,13 +20,14 @@ This directory contains Architecture Decision Records proposing upcoming feature
 | [ADR 14](0014-single-screen-crosshair-bounds.md) | Confine crosshairs strictly to the clicked display monitor | Implemented |
 | [ADR 15](0015-ospr-lite-firefox-extension.md) | Architecture and standalone spin-off for `ospr-lite` Firefox extension | Proposed |
 | [ADR 16](0016-pen-and-ruler-stroke-sizing.md) | Configurable pen and ruler stroke sizing (slider, scroll & Alt+Right-drag) | Implemented |
+| [ADR 17](0017-configurable-keybinds.md) | User-configurable global hotkeys and tool keybinds | Proposed |
 
 ## Shared Cross-ADR Building Blocks
 
 - **Undoable stroke replacement (`ReplaceStrokesCommand`):** Shared by [ADR 1](0001-canvas-presets-and-slots.md) (preset hot-loading) and [ADR 4](0004-partial-stroke-section-eraser.md) (partial-stroke section erasing).
 - **Per-user config root (`AppConfigLocation`):** Shared by [ADR 5](0005-settings-dialog-and-persistence.md) (`settings.json`) and [ADR 1](0001-canvas-presets-and-slots.md) (`presets/slot_01.ospr.json`–`slot_10.ospr.json`), preserved across upgrades in [ADR 10](0010-cd-and-deployment.md), and disclosed alongside the per-OS runtime log directory ([ADR 11](0011-build-and-diagnostic-logging.md)) in [ADR 6](0006-about-license-deployment-and-pipa.md).
 - **Unified toolbar appearance (`_apply_appearance`):** Shared by [ADR 7](0007-dark-and-light-mode-toggle.md) (`ThemePalette`) and [ADR 8](0008-configurable-toolbar-size.md) (`ToolbarMetrics`).
-- **Settings shell (`SettingsDialog`):** Shared container from [ADR 5](0005-settings-dialog-and-persistence.md) hosting [ADR 6](0006-about-license-deployment-and-pipa.md), [ADR 7](0007-dark-and-light-mode-toggle.md), [ADR 8](0008-configurable-toolbar-size.md), [ADR 9](0009-version-and-build-display.md), and the Diagnostics toggle/export controls from [ADR 11](0011-build-and-diagnostic-logging.md).
+- **Settings shell (`SettingsDialog`):** Shared container from [ADR 5](0005-settings-dialog-and-persistence.md) hosting General/Appearance preferences, the read-only **Keybinds** reference (future rebinding in [ADR 17](0017-configurable-keybinds.md)), [ADR 6](0006-about-license-deployment-and-pipa.md), [ADR 7](0007-dark-and-light-mode-toggle.md), [ADR 8](0008-configurable-toolbar-size.md), [ADR 9](0009-version-and-build-display.md), and the Diagnostics toggle/export controls from [ADR 11](0011-build-and-diagnostic-logging.md).
 - **Release & surfacing contract:** [ADR 10](0010-cd-and-deployment.md) builds and verifies the bundled legal assets ([ADR 6](0006-about-license-deployment-and-pipa.md)) and build-time `ospr/_build_info.py` metadata ([ADR 9](0009-version-and-build-display.md)) surfaced inside `SettingsDialog`, and retains CI build logs defined in [ADR 11](0011-build-and-diagnostic-logging.md).
 - **Left-anchored tool right-click flyout menu (`ToolContextPopup`):** Shared by [ADR 12](0012-crosshair-opacity-slider-menu.md) (Crosshair `0`–`100%` opacity slider), [ADR 13](0013-marking-visibility-toggles-and-hotkeys.md) (per-category Hide/Unhide checkboxes on Crosshair, Ruler, and Draw toolbar buttons), and [ADR 16](0016-pen-and-ruler-stroke-sizing.md) (Pen Size and Ruler Size `1`–`100 px` sliders), styled via [ADR 7](0007-dark-and-light-mode-toggle.md) and aligned with [ADR 8](0008-configurable-toolbar-size.md).
 - **Stroke sizing controller (`StrokeSizeController`):** Shared by `ToolType.DRAW` (inline in `ScreenDrawingOverlayWindow`) and `RulerTool` ([ADR 16](0016-pen-and-ruler-stroke-sizing.md)) for validated clamping, wheel accumulation, and `Alt + Right-Click` rim-anchored live resize drags.

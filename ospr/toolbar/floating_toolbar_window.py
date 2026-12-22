@@ -148,6 +148,7 @@ class FloatingToolbarWindow(QWidget):
     hide_pen_toggled: Signal = Signal(bool)
     hide_rulers_toggled: Signal = Signal(bool)
     hide_crosshairs_toggled: Signal = Signal(bool)
+    settings_requested: Signal = Signal()
 
     def __init__(self, parent_widget: QWidget | None = None) -> None:
         """Initialize the floating toolbar window.
@@ -226,6 +227,11 @@ class FloatingToolbarWindow(QWidget):
     def clear_all_button(self) -> QPushButton:
         """Return the Clear All action button."""
         return self._clear_all_button
+
+    @property
+    def settings_button(self) -> QPushButton:
+        """Return the non-checkable Settings button in the bottom utility group."""
+        return self._settings_button
 
     @property
     def draw_context_popup(self) -> ToolContextPopup:
@@ -392,6 +398,23 @@ class FloatingToolbarWindow(QWidget):
             checkable=False,
         )
 
+        # Second separator isolating the bottom utility group (ADR 5)
+        utility_separator: QFrame = QFrame(self)
+        utility_separator.setFrameShape(QFrame.Shape.HLine)
+        utility_separator.setFixedHeight(2)
+        utility_separator.setStyleSheet(
+            "background-color: rgba(255, 255, 255, 30); border: none;"
+        )
+        self._separators: tuple[QFrame, ...] = (separator, utility_separator)
+
+        # Settings button (non-checkable; intentionally has no global hotkey)
+        self._settings_button: QPushButton = self._create_toolbar_button(
+            "settings.svg",
+            "Settings",
+            "Settings",
+            checkable=False,
+        )
+
         # Shared left-anchored right-click flyout menus (ADRs 12, 13 & 16)
         self._draw_context_popup: ToolContextPopup = ToolContextPopup(
             "Hide Pen (F6)",
@@ -506,6 +529,7 @@ class FloatingToolbarWindow(QWidget):
         self._undo_button.clicked.connect(self.undo_requested.emit)
         self._redo_button.clicked.connect(self.redo_requested.emit)
         self._clear_all_button.clicked.connect(self.clear_all_requested.emit)
+        self._settings_button.clicked.connect(self.settings_requested.emit)
 
         for widget in (
             self._standby_button,
@@ -519,6 +543,8 @@ class FloatingToolbarWindow(QWidget):
             self._undo_button,
             self._redo_button,
             self._clear_all_button,
+            utility_separator,
+            self._settings_button,
         ):
             layout.addWidget(widget)
 
@@ -662,9 +688,12 @@ class FloatingToolbarWindow(QWidget):
         primary_screen: QScreen | None = QApplication.primaryScreen()
         if primary_screen is not None:
             screen_geometry: QRect = primary_screen.geometry()
+            toolbar_height: int = max(480, self.sizeHint().height())
             target_horizontal_coordinate: int = screen_geometry.right() - 70
             target_vertical_coordinate: int = (
-                screen_geometry.top() + (screen_geometry.height() // 2) - 206
+                screen_geometry.top()
+                + (screen_geometry.height() // 2)
+                - (toolbar_height // 2)
             )
             self.move(target_horizontal_coordinate, target_vertical_coordinate)
 
