@@ -15,6 +15,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ospr.models.stroke import (
+    DEFAULT_STROKE_LINE_WIDTH,
+    MAX_STROKE_LINE_WIDTH,
+    MIN_STROKE_LINE_WIDTH,
+)
 from ospr.tools.fullscreen_crosshair_tool import DEFAULT_CROSSHAIR_OPACITY
 from ospr.tools.section_eraser_tool import (
     DEFAULT_SECTION_ERASER_RADIUS,
@@ -169,6 +174,7 @@ class ToolContextPopup(QFrame):
     """
 
     opacity_changed: Signal = Signal(int)
+    size_changed: Signal = Signal(int)
     hide_toggled: Signal = Signal(bool)
 
     def __init__(
@@ -177,6 +183,12 @@ class ToolContextPopup(QFrame):
         *,
         include_opacity_slider: bool = False,
         initial_opacity: int = DEFAULT_CROSSHAIR_OPACITY,
+        include_size_slider: bool = False,
+        size_slider_title: str = "Line Width",
+        initial_size: int = DEFAULT_STROKE_LINE_WIDTH,
+        min_size: int = MIN_STROKE_LINE_WIDTH,
+        max_size: int = MAX_STROKE_LINE_WIDTH,
+        accent_color: str = "#a855f7",
         parent: QWidget | None = None,
     ) -> None:
         """Initialize the frameless tool context popup.
@@ -187,6 +199,13 @@ class ToolContextPopup(QFrame):
             include_opacity_slider: When True, include the ``0``–``100%`` crosshair
                 opacity slider above the visibility checkbox.
             initial_opacity: Starting opacity percentage in ``[0, 100]``.
+            include_size_slider: When True, include a stroke-width ``QSlider`` above
+                the visibility checkbox (ADR 16).
+            size_slider_title: Header label for the size slider (e.g., ``"Pen Size"``).
+            initial_size: Starting integer stroke width in ``[min_size, max_size]``.
+            min_size: Minimum allowed integer stroke width.
+            max_size: Maximum allowed integer stroke width.
+            accent_color: Theme accent hex color for slider and checkbox indicators.
             parent: Optional parent widget.
         """
         super().__init__(parent)
@@ -202,6 +221,16 @@ class ToolContextPopup(QFrame):
         self._opacity_slider: QSlider | None = None
         self._opacity_value_label: QLabel | None = None
 
+        self._include_size_slider: bool = include_size_slider
+        self._min_size: int = int(min_size)
+        self._max_size: int = int(max_size)
+        self._stroke_size: int = max(
+            self._min_size, min(self._max_size, round(float(initial_size)))
+        )
+        self._size_slider: QSlider | None = None
+        self._size_value_label: QLabel | None = None
+        self._accent_color: str = accent_color
+
         outer_layout: QVBoxLayout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
         outer_layout.setSpacing(0)
@@ -210,7 +239,7 @@ class ToolContextPopup(QFrame):
         self._container.setObjectName("toolContextPopupContainer")
         self._container.setMinimumWidth(
             _SLIDER_POPUP_MIN_WIDTH
-            if include_opacity_slider
+            if (include_opacity_slider or include_size_slider)
             else _CHECKBOX_ONLY_POPUP_MIN_WIDTH
         )
         outer_layout.addWidget(self._container)
@@ -256,6 +285,43 @@ class ToolContextPopup(QFrame):
             divider.setFixedHeight(1)
             content_layout.addWidget(divider)
 
+        if include_size_slider:
+            size_header_row: QHBoxLayout = QHBoxLayout()
+            size_header_row.setContentsMargins(0, 0, 0, 0)
+            size_header_row.setSpacing(8)
+
+            size_title_label: QLabel = QLabel(size_slider_title, self._container)
+            self._size_value_label = QLabel(
+                f"{self._stroke_size} px",
+                self._container,
+            )
+            self._size_value_label.setObjectName("opacityValueLabel")
+            self._size_value_label.setMinimumWidth(_RADIUS_LABEL_MIN_WIDTH)
+            self._size_value_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+
+            size_header_row.addWidget(size_title_label)
+            size_header_row.addStretch(1)
+            size_header_row.addWidget(self._size_value_label)
+            content_layout.addLayout(size_header_row)
+
+            self._size_slider = QSlider(Qt.Orientation.Horizontal, self._container)
+            self._size_slider.setRange(self._min_size, self._max_size)
+            self._size_slider.setSingleStep(1)
+            self._size_slider.setPageStep(5)
+            self._size_slider.setTracking(True)
+            self._size_slider.setValue(self._stroke_size)
+            self._size_slider.setAccessibleName(size_slider_title)
+            self._size_slider.valueChanged.connect(self._on_size_slider_value_changed)
+            content_layout.addWidget(self._size_slider)
+
+            size_divider: QFrame = QFrame(self._container)
+            size_divider.setObjectName("toolContextPopupDivider")
+            size_divider.setFrameShape(QFrame.Shape.HLine)
+            size_divider.setFixedHeight(1)
+            content_layout.addWidget(size_divider)
+
         self._hide_checkbox: QCheckBox = QCheckBox(hide_checkbox_label, self._container)
         self._hide_checkbox.setAccessibleName(hide_checkbox_label)
         self._hide_checkbox.toggled.connect(self._on_hide_checkbox_toggled)
@@ -269,7 +335,7 @@ class ToolContextPopup(QFrame):
         self._all_hidden_note_label.setVisible(False)
         content_layout.addWidget(self._all_hidden_note_label)
 
-        self.apply_theme()
+        self.apply_theme(accent_color=self._accent_color)
         self.adjustSize()
 
     @property
@@ -281,6 +347,21 @@ class ToolContextPopup(QFrame):
     def opacity_value_label(self) -> QLabel | None:
         """Return the percentage readout QLabel when present, or None."""
         return self._opacity_value_label
+
+    @property
+    def size_slider(self) -> QSlider | None:
+        """Return the stroke-width QSlider when present, or None."""
+        return self._size_slider
+
+    @property
+    def size_value_label(self) -> QLabel | None:
+        """Return the pixel-width readout QLabel when present, or None."""
+        return self._size_value_label
+
+    @property
+    def stroke_size(self) -> int:
+        """Return the currently displayed integer stroke width in logical px."""
+        return self._stroke_size
 
     @property
     def hide_checkbox(self) -> QCheckBox:
@@ -334,6 +415,17 @@ class ToolContextPopup(QFrame):
             self._opacity_slider.blockSignals(True)
             self._opacity_slider.setValue(clamped)
             self._opacity_slider.blockSignals(False)
+
+    def set_stroke_size(self, size: int | float) -> None:
+        """Synchronize the size slider and pixel readout without emitting signals."""
+        clamped: int = max(self._min_size, min(self._max_size, round(float(size))))
+        self._stroke_size = clamped
+        if self._size_value_label is not None:
+            self._size_value_label.setText(f"{clamped} px")
+        if self._size_slider is not None and self._size_slider.value() != clamped:
+            self._size_slider.blockSignals(True)
+            self._size_slider.setValue(clamped)
+            self._size_slider.blockSignals(False)
 
     def set_category_hidden(self, hidden: bool) -> None:
         """Synchronize the category hide checkbox without emitting signals."""
@@ -401,6 +493,14 @@ class ToolContextPopup(QFrame):
         if self._opacity_value_label is not None:
             self._opacity_value_label.setText(f"{clamped}%")
         self.opacity_changed.emit(clamped)
+
+    def _on_size_slider_value_changed(self, value: int) -> None:
+        """Clamp slider ticks, refresh pixel readout, and emit ``size_changed``."""
+        clamped: int = max(self._min_size, min(self._max_size, int(value)))
+        self._stroke_size = clamped
+        if self._size_value_label is not None:
+            self._size_value_label.setText(f"{clamped} px")
+        self.size_changed.emit(clamped)
 
     def _on_hide_checkbox_toggled(self, checked: bool) -> None:
         """Forward user visibility checkbox changes via ``hide_toggled``."""

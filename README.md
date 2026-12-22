@@ -11,8 +11,8 @@ OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and 
 ## Features
 
 - **Transparent Click-Through Overlay**: Covers the full virtual desktop across single or multi-monitor setups and passes mouse events straight through to underlying applications while in Standby mode.
-- **Freehand & 45°-Snapped Straight Lines (`Draw`)**: Smooth quadratic-Bezier freehand strokes, or hold `Shift` to snap straight lines to 45° increments.
-- **Axis-Aligned Physical-Pixel Ruler (`Ruler`)**: Click-drag to draw a horizontal ruler (or hold `Shift` for vertical) with dashed edge guides and a live clamped HUD displaying line length and distances to screen edges in **physical pixels** (`logical px × devicePixelRatio`).
+- **Freehand & 45°-Snapped Straight Lines (`Draw`)**: Smooth quadratic-Bezier freehand strokes, or hold `Shift` to snap straight lines to 45° increments. Adjust stroke width (`1 px`–`100 px`, default `3 px`) per stroke via the right-click **Pen Size** slider, mouse wheel scroll *(without `Ctrl`)*, or `Alt + Right-Click` drag (outward enlarges, inward shrinks).
+- **Axis-Aligned Physical-Pixel Ruler (`Ruler`)**: Click-drag to draw a horizontal ruler (or hold `Shift` for vertical) with dashed edge guides and a live clamped HUD displaying line length and distances to screen edges in **physical pixels** (`logical px × devicePixelRatio`). Adjust ruler width (`1 px`–`100 px`, default `3 px`) per stroke via the right-click **Ruler Size** slider, mouse wheel scroll *(without `Ctrl`)*, or `Alt + Right-Click` drag; the HUD offset scales automatically to stay clear of wide bars.
 - **Full-Screen Crosshair (`Crosshair`)**: Passive dotted cursor guide confined strictly to the clicked display monitor on multi-monitor setups, committing persistent horizontal and vertical alignment lines on click with **`Ctrl + Scroll`** (`1×`–`1800×`, `2 px`–`3600 px` up to full-screen coverage) line-size scaling, a live width preview badge, and a right-click **`0`–`100%` live opacity slider** (updates already-placed crosshairs immediately).
 - **Non-Destructive Visibility Toggles (`F5`–`F8`)**: Temporarily hide or show all markings via the toolbar Eye button (`F5`) or hide **Pen** (`F6`), **Rulers** (`F7`), and **Crosshairs** (`F8`) individually via left-anchored right-click menus—without mutating Undo/Redo history; hidden strokes are skipped by the Eraser.
 - **Whole-Stroke Eraser (`Eraser`)**: Click or drag to sweep away any visible stroke—including committed crosshairs on the active display—with segment interpolation.
@@ -83,6 +83,10 @@ OSPR listens globally for **only eight configurable hotkeys** (`F1`–`F8`) on a
 | **`F8`** | Global | Toggle **Hide Crosshairs** (hides/shows committed crosshair strokes) |
 | **`Shift`** *(held)* | While dragging in **Draw** | Snap straight line to the nearest **45°** angle |
 | **`Shift`** *(held)* | While dragging in **Ruler** | Switch ruler orientation from **horizontal** to **vertical** (supports mid-drag toggling) |
+| **`Scroll`** *(without `Ctrl`)* | While in **Draw** | Adjust **Pen Size** in `±1 px` steps (`1 px`–`100 px`, default `3 px`) and update the brush preview ring and slider live |
+| **`Alt + Right-Click Drag`** | While in **Draw** | Resize **Pen Size** live without drawing a stroke (drag outward to enlarge, inward to shrink; press `Esc` to cancel) |
+| **`Scroll`** *(without `Ctrl`)* | While in **Ruler** | Adjust **Ruler Size** in `±1 px` steps (`1 px`–`100 px`, default `3 px`) and update the slider live |
+| **`Alt + Right-Click Drag`** | While in **Ruler** | Resize **Ruler Size** live without placing a ruler (drag outward to enlarge, inward to shrink; press `Esc` to cancel) |
 | **`Ctrl + Scroll`** *(or `⌘ / Ctrl + Scroll` on macOS)* | While in **Crosshair** | Scale committed crosshair line size up/down (`1×`–`1800×`, `2 px`–`3600 px` up to full-screen coverage); resets to `1×` (`2 px`) when leaving Crosshair mode |
 | **`Scroll`** *(without `Ctrl`)* | While in **Section Eraser** | Adjust section-eraser radius in `±2 px` steps (`2 px`–`200 px`, default `12 px`) and update the preview ring and slider live |
 | **`Alt + Right-Click Drag`** | While in **Section Eraser** | Resize section-eraser radius live without erasing strokes (drag outward to enlarge, inward to shrink; press `Esc` to cancel) |
@@ -102,8 +106,8 @@ When OSPR launches, a frameless, always-on-top **Floating Toolbar** appears alon
 | :---: | :--- | :--- |
 | <img src="ospr/assets/dotsDragHandle.svg" alt="Drag Handle" width="20" height="20" /> | Drag Handle | Drag to reposition the floating toolbar anywhere on screen. |
 | <img src="ospr/assets/pointer.svg" alt="Pointer / Standby" width="20" height="20" /> | **Pointer / Standby** | Deselects any active tool and returns the overlay to click-through Standby mode. Highlighted in neutral slate whenever Standby is active. |
-| <img src="ospr/assets/draw.svg" alt="Draw" width="20" height="20" /> | **Draw** (`F1`) | Click-drag for smooth freehand drawing; hold `Shift` for 45°-snapped straight lines. **Right-click** to open the **Hide Pen (`F6`)** menu. |
-| <img src="ospr/assets/ruler.svg" alt="Ruler" width="20" height="20" /> | **Ruler** (`F2`) | Click-drag a horizontal ruler; hold `Shift` for vertical. Live HUD reports `Length`, `Left`/`Right` (or `Top`/`Bottom`) distances in physical pixels. **Right-click** to open the **Hide Rulers (`F7`)** menu. |
+| <img src="ospr/assets/draw.svg" alt="Draw" width="20" height="20" /> | **Draw** (`F1`) | Click-drag for smooth freehand drawing; hold `Shift` for 45°-snapped straight lines. Adjust width (`1 px`–`100 px`, default `3 px`) via the **right-click Pen Size slider**, **scroll** *(without `Ctrl`)*, or **`Alt + Right-Click` drag**. **Right-click** also opens **Hide Pen (`F6`)**. |
+| <img src="ospr/assets/ruler.svg" alt="Ruler" width="20" height="20" /> | **Ruler** (`F2`) | Click-drag a horizontal ruler; hold `Shift` for vertical. Live HUD reports `Length`, `Left`/`Right` (or `Top`/`Bottom`) distances in physical pixels. Adjust width (`1 px`–`100 px`, default `3 px`) via the **right-click Ruler Size slider**, **scroll** *(without `Ctrl`)*, or **`Alt + Right-Click` drag**. **Right-click** also opens **Hide Rulers (`F7`)**. |
 | <img src="ospr/assets/crosshair.svg" alt="Crosshair" width="20" height="20" /> | **Crosshair** (`F4`) | Displays a passive dotted crosshair confined strictly to the hovered/clicked display; hold `Ctrl + Scroll` to scale stamped line thickness (`2 px`–`3600 px`) and click to stamp. **Right-click** for the **`0`–`100%` live opacity slider** (updates already-placed crosshairs immediately) and **Hide Crosshairs (`F8`)** checkbox. |
 | <img src="ospr/assets/eraserFull.svg" alt="Whole-Stroke Eraser" width="20" height="20" /> | **Eraser (Whole Stroke)** | Click or drag over any visible stroke (freehand, straight line, ruler, or crosshair on the active display) to delete the entire stroke as a single undoable action. Distinguished by three stars near the tip. Hidden markings are never erased. |
 | <img src="ospr/assets/eraser.svg" alt="Section Eraser" width="20" height="20" /> | **Section Eraser** | Drag across visible strokes to erase only the sections inside the circular radius (`2 px`–`200 px`, default `12 px`) using continuous capsule sweeping. **Right-click** for the **Section Eraser Radius** slider, **scroll** (without `Ctrl`), or hold **`Alt + Right-Click` and drag** outward/inward to resize live. Each drag is a single undoable action; hidden markings are never erased. |
@@ -145,9 +149,9 @@ Select **Crosshair** (`F4`) for a passive dotted cursor guide that stamps persis
 Right-click **Crosshair**, **Draw**, or **Ruler** on the toolbar to open a frameless, left-anchored flyout menu (which automatically flips to the right near the left screen edge) without changing your active tool or Standby mode; press `Esc` or click outside to dismiss.
 
 - **Crosshair right-click menu**: Adjust the **`0`–`100%` Crosshair Opacity** slider (default `86%`) to dim or brighten **both already-placed crosshairs and the live cursor preview in real time** without mutating Undo/Redo history, or toggle **Hide Crosshairs (`F8`)**.
-- **Draw & Ruler right-click menus**: Toggle **Hide Pen (`F6`)** and **Hide Rulers (`F7`)** independently.
+- **Draw & Ruler right-click menus**: Adjust **`1 px`–`100 px` Pen Size** / **Ruler Size** (default `3 px`) for subsequent strokes without mutating Undo/Redo history, or toggle **Hide Pen (`F6`)** and **Hide Rulers (`F7`)** independently.
 
-![OSPR right-click flyout menus comparing 30% live crosshair opacity over the grid versus 100% opaque, alongside Crosshair, Draw, and Ruler flyout popups](docs/images/guide/05-right-click-flyout-and-opacity.png)
+![OSPR right-click flyout menus comparing 30% live crosshair opacity over the grid versus 100% opaque, alongside Crosshair opacity and Draw/Ruler size slider flyout popups](docs/images/guide/05-right-click-flyout-and-opacity.png)
 
 ### 6. Non-Destructive Marking Visibility Toggles (`F5`–`F8`)
 
@@ -180,6 +184,16 @@ Select **Section Eraser** (the original eraser icon, directly below the three-st
 - **`Alt + Right-Click` drag:** While **Section Eraser** is active, hold `Alt` + Right-Click and drag **outward** to enlarge or **inward** to shrink the preview ring live without erasing strokes (`Esc` cancels and restores the starting radius).
 
 ![OSPR Section Eraser workflow comparing the default 12 px dual amber/white ring and sweep path on the left with clean partial vector cuts, materialized crosshair segments, resized 34 px ring, and open Section Eraser Radius slider next to both distinct eraser icons on the right](docs/images/guide/09-section-eraser-and-radius-controls.png)
+
+### 10. Pen & Ruler Sizing Controls (ADR 16)
+
+Both **Draw** (`F1`, freehand curves and `Shift`-snapped straight lines) and **Ruler** (`F2`, horizontal and vertical) support independent per-stroke sizing from **`1 px` to `100 px`** (default `3 px`). Resizing applies only to new strokes, preserves existing annotations and Undo/Redo fidelity, keeps wide strokes fully erasable by both whole-stroke and section erasers, and automatically scales the ruler HUD offset so labels never collide with thick bars. Adjust size with any of three synchronized controls:
+
+- **Right-click UI slider:** Right-click **Draw** or **Ruler** on the toolbar to open the left-anchored **Pen Size** or **Ruler Size** slider flyout without toggling the active tool (`Esc` dismisses).
+- **Mouse-wheel scroll:** While **Draw** or **Ruler** is active, scroll the mouse wheel *(without `Ctrl`)* to adjust stroke width in `±1 px` steps.
+- **`Alt + Right-Click` drag:** While **Draw** or **Ruler** is active, hold `Alt` + Right-Click and drag **outward** to enlarge or **inward** to shrink the live diameter-matched preview ring without committing a stroke (`Esc` cancels and restores the starting width).
+
+![OSPR Pen and Ruler Sizing showcase showing 1 px to 24 px freehand and straight-line strokes with a 24 px brush preview ring, 1 px to 22 px rulers with scaled HUD offset clearing the bar, and right-click Pen Size and Ruler Size sliders beside the floating toolbar](docs/images/guide/10-pen-and-ruler-sizing.png)
 
 ## Platform Caveats
 

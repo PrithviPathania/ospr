@@ -8,6 +8,19 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint
 
+DEFAULT_STROKE_LINE_WIDTH: int = 3
+MIN_STROKE_LINE_WIDTH: int = 1
+MAX_STROKE_LINE_WIDTH: int = 100
+STROKE_WIDTH_WHEEL_STEP: int = 1
+
+
+def extra_stroke_half_width(
+    line_width: int,
+    default_line_width: int = DEFAULT_STROKE_LINE_WIDTH,
+) -> float:
+    """Return hit-test radius expansion above ``default_line_width`` in logical px."""
+    return max(0.0, (line_width - default_line_width) / 2.0)
+
 
 @dataclass(frozen=True, slots=True)
 class Stroke(ABC):

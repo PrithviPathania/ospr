@@ -9,7 +9,9 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 
 from ospr.models.axis_aligned_ruler_stroke import AxisAlignedRulerStroke
+from ospr.models.stroke import DEFAULT_STROKE_LINE_WIDTH
 from ospr.tools.drawing_tool import DrawingTool
+from ospr.tools.stroke_size_control import StrokeSizeController
 
 _HUD_HORIZONTAL_PADDING: int = 10
 _HUD_VERTICAL_PADDING: int = 5
@@ -45,6 +47,9 @@ class RulerTool(DrawingTool):
         self,
         on_stroke_committed: Callable[[AxisAlignedRulerStroke], None] | None = None,
         vertical_modifier: Qt.KeyboardModifier = Qt.KeyboardModifier.ShiftModifier,
+        *,
+        line_width: int = DEFAULT_STROKE_LINE_WIDTH,
+        on_line_width_changed: Callable[[int], None] | None = None,
     ) -> None:
         """Initialize the ruler tool.
 
@@ -58,6 +63,9 @@ class RulerTool(DrawingTool):
             on_stroke_committed
         )
         self._vertical_modifier: Qt.KeyboardModifier = vertical_modifier
+        self._on_line_width_changed: Callable[[int], None] | None = (
+            on_line_width_changed
+        )
 
         self._is_dragging: bool = False
         self._is_vertical: bool = False
@@ -71,10 +79,16 @@ class RulerTool(DrawingTool):
 
         self._pen_ruler: QPen = QPen(
             QColor(14, 165, 233, 240),
-            3,
+            DEFAULT_STROKE_LINE_WIDTH,
             Qt.PenStyle.SolidLine,
             Qt.PenCapStyle.SquareCap,
         )
+        self._size_controller: StrokeSizeController = StrokeSizeController(
+            initial_width=line_width,
+            accent_color=QColor(14, 165, 233, 235),
+            on_width_changed=self._handle_line_width_changed,
+        )
+        self._pen_ruler.setWidth(self._size_controller.line_width)
         self._pen_guide: QPen = QPen(
             QColor(14, 165, 233, 120),
             1,
@@ -121,6 +135,64 @@ class RulerTool(DrawingTool):
     def last_committed_stroke(self) -> AxisAlignedRulerStroke | None:
         """Return the most recently committed ruler stroke, if any."""
         return self._last_committed_stroke
+
+    @property
+    def line_width(self) -> int:
+        """Return the active ruler stroke width in logical pixels."""
+        return self._size_controller.line_width
+
+    @property
+    def is_resizing_size(self) -> bool:
+        """Return True while an Alt+Right-Click ruler size resize drag is active."""
+        return self._size_controller.is_resizing
+
+    @property
+    def size_preview_center(self) -> QPoint | None:
+        """Return the center point of the active ruler resize preview ring."""
+        return self._size_controller.preview_center
+
+    @property
+    def pending_wheel_delta(self) -> int:
+        """Return the accumulated unconsumed vertical wheel angle delta."""
+        return self._size_controller.pending_wheel_delta
+
+    def _handle_line_width_changed(self, new_width: int) -> None:
+        """Sync ``_pen_ruler`` width and notify external listeners."""
+        self._pen_ruler.setWidth(new_width)
+        if self._on_line_width_changed is not None:
+            self._on_line_width_changed(new_width)
+
+    def set_line_width(self, width: int | float) -> bool:
+        """Validate, clamp, and update the ruler line width (ADR 16)."""
+        return self._size_controller.set_line_width(width)
+
+    def apply_wheel_delta(self, delta_y: int, step_delta: int = 120) -> bool:
+        """Accumulate wheel delta and adjust ruler line width in ``±1 px`` steps."""
+        return self._size_controller.apply_wheel_delta(delta_y, step_delta=step_delta)
+
+    def begin_size_resize(self, position: QPoint) -> None:
+        """Start an Alt+Right-Click ruler width resize drag at ``position``."""
+        self._is_dragging = False
+        self._size_controller.begin_resize(position)
+
+    def update_size_resize(self, position: QPoint) -> bool:
+        """Update ruler width live during an Alt+Right-Click resize drag."""
+        return self._size_controller.update_resize(position)
+
+    def end_size_resize(self, position: QPoint) -> None:
+        """Finalize an Alt+Right-Click resize drag, keeping the updated width."""
+        self._size_controller.end_resize(position)
+
+    def cancel_size_resize(self) -> bool:
+        """Cancel an active resize drag and restore the pre-drag width."""
+        return self._size_controller.cancel_resize()
+
+    def size_preview_dirty_rect(self) -> QRect:
+        """Return the dirty rectangle enclosing the active resize preview ring and pill."""
+        return self._size_controller.preview_dirty_rect(
+            self._size_controller.preview_center,
+            canvas_bounds=self._screen_bounds,
+        )
 
     def set_display_context(
         self,
@@ -245,6 +317,18 @@ class RulerTool(DrawingTool):
             f"Right: {data.end_edge_px}px"
         )
 
+    @staticmethod
+    def hud_line_offset_for_width(
+        line_width: int,
+        *,
+        vertical: bool = False,
+    ) -> int:
+        """Return safe HUD pill center offset from a ruler centerline of ``line_width``."""
+        half_width: int = max(1, line_width) // 2
+        if vertical:
+            return max(16, half_width + 12)
+        return max(_HUD_LINE_OFFSET, half_width + 16)
+
     def _compute_hud_rect(
         self,
         hud_text: str,
@@ -272,9 +356,12 @@ class RulerTool(DrawingTool):
             y2: int = max(self._start_position.y(), self._end_position.y())
             mid_y: int = (y1 + y2) // 2
 
-            center_x: int = x + (pill_rect.width() // 2) + 16
+            line_offset: int = self.hud_line_offset_for_width(
+                self._size_controller.line_width, vertical=True
+            )
+            center_x: int = x + (pill_rect.width() // 2) + line_offset
             if center_x + (pill_rect.width() // 2) > bounds_right - _HUD_SCREEN_MARGIN:
-                center_x = x - (pill_rect.width() // 2) - 16
+                center_x = x - (pill_rect.width() // 2) - line_offset
             pill_rect.moveCenter(QPoint(center_x, mid_y))
         else:
             y: int = self._start_position.y()
@@ -282,9 +369,12 @@ class RulerTool(DrawingTool):
             x2: int = max(self._start_position.x(), self._end_position.x())
             mid_x: int = (x1 + x2) // 2
 
-            center_y: int = y - _HUD_LINE_OFFSET
+            line_offset = self.hud_line_offset_for_width(
+                self._size_controller.line_width, vertical=False
+            )
+            center_y: int = y - line_offset
             if center_y - (pill_rect.height() // 2) < bounds_top + _HUD_SCREEN_MARGIN:
-                center_y = y + _HUD_LINE_OFFSET
+                center_y = y + line_offset
             pill_rect.moveCenter(QPoint(mid_x, center_y))
 
         # Clamp pill inside screen bounds so measurements are never clipped off-screen
@@ -310,21 +400,24 @@ class RulerTool(DrawingTool):
         bounds_width: int = max(1, self._screen_bounds.width())
         bounds_height: int = max(1, self._screen_bounds.height())
 
+        strip_pad: int = max(
+            _DIRTY_RECT_PADDING, (self._size_controller.line_width // 2) + 8
+        )
         if self._is_vertical:
             x: int = self._start_position.x()
             guide_rect: QRect = QRect(
-                x - _DIRTY_RECT_PADDING,
+                x - strip_pad,
                 bounds_top,
-                _DIRTY_RECT_PADDING * 2,
+                strip_pad * 2,
                 bounds_height,
             )
         else:
             y: int = self._start_position.y()
             guide_rect = QRect(
                 bounds_left,
-                y - _DIRTY_RECT_PADDING,
+                y - strip_pad,
                 bounds_width,
-                _DIRTY_RECT_PADDING * 2,
+                strip_pad * 2,
             )
 
         hud_text: str = self.format_measurement_label()
@@ -338,6 +431,8 @@ class RulerTool(DrawingTool):
 
     def handle_mouse_press(self, position: QPoint) -> None:
         """Start an axis-aligned ruler drag at the specified position."""
+        if self._size_controller.is_resizing:
+            return
         self._is_dragging = True
         self._start_position = QPoint(position)
         self._raw_cursor_position = QPoint(position)
@@ -345,6 +440,9 @@ class RulerTool(DrawingTool):
 
     def handle_mouse_move(self, position: QPoint) -> None:
         """Update the ruler endpoint while dragging along the active axis."""
+        if self._size_controller.is_resizing:
+            self._size_controller.update_resize(position)
+            return
         self._raw_cursor_position = QPoint(position)
         if not self._is_dragging:
             return
@@ -374,17 +472,26 @@ class RulerTool(DrawingTool):
             start_point=QPoint(self._start_position),
             end_point=QPoint(self._end_position),
             is_vertical=self._is_vertical,
+            line_width=self._size_controller.line_width,
         )
         self._last_committed_stroke = stroke
         if self._on_stroke_committed is not None:
             self._on_stroke_committed(stroke)
 
     def cancel(self) -> None:
-        """Cancel any active ruler drag without committing a stroke."""
+        """Cancel any active ruler drag or size resize without committing a stroke."""
         self._is_dragging = False
+        self._size_controller.cancel_resize()
 
     def render_active_preview(self, painter: QPainter) -> None:
         """Render the live axis-aligned ruler line, screen-edge guides, and physical-pixel HUD."""
+        if self._size_controller.is_resizing:
+            self._size_controller.render_preview(
+                painter,
+                show_hover_ring=False,
+                canvas_bounds=self._screen_bounds,
+            )
+            return
         if not self._is_dragging:
             return
 

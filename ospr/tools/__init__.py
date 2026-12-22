@@ -19,6 +19,7 @@ from ospr.tools.section_eraser_tool import (
     SECTION_ERASER_WHEEL_STEP,
     SectionEraserTool,
 )
+from ospr.tools.stroke_size_control import StrokeSizeController
 
 __all__: list[str] = [
     "BASE_CROSSHAIR_LINE_WIDTH",
@@ -35,6 +36,7 @@ __all__: list[str] = [
     "RulerTool",
     "SECTION_ERASER_WHEEL_STEP",
     "SectionEraserTool",
+    "StrokeSizeController",
     "ToolType",
     "opacity_percent_to_alpha",
 ]

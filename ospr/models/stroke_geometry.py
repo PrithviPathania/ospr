@@ -16,7 +16,11 @@ from ospr.models.fullscreen_crosshair_stroke import (
     FullscreenCrosshairStroke,
 )
 from ospr.models.straight_line_stroke import StraightLineStroke
-from ospr.models.stroke import Stroke
+from ospr.models.stroke import (
+    DEFAULT_STROKE_LINE_WIDTH,
+    Stroke,
+    extra_stroke_half_width,
+)
 
 _MIN_SEGMENT_LENGTH: float = 1.0
 _DEFAULT_SPLIT_DIRTY_PADDING: int = 12
@@ -374,14 +378,18 @@ def _append_unique_point(chain: list[QPoint], point: QPoint) -> None:
         chain.append(QPoint(point))
 
 
-def _chain_to_freehand_stroke(chain: list[QPoint]) -> FreehandStroke | None:
+def _chain_to_freehand_stroke(
+    chain: list[QPoint],
+    *,
+    line_width: int = DEFAULT_STROKE_LINE_WIDTH,
+) -> FreehandStroke | None:
     """Build a ``FreehandStroke`` if ``chain`` has ``>= 2`` points and length ``>= 1 px``."""
     if len(chain) < 2:
         return None
     total_length: float = sum(_segment_length(a, b) for a, b in pairwise(chain))
     if total_length < _MIN_SEGMENT_LENGTH:
         return None
-    return FreehandStroke(points=tuple(chain))
+    return FreehandStroke(points=tuple(chain), line_width=line_width)
 
 
 def _split_freehand_stroke(
@@ -389,7 +397,6 @@ def _split_freehand_stroke(
     cap_start: QPoint,
     cap_end: QPoint,
     radius: float,
-    cap_aabb: QRect,
 ) -> StrokeSplitResult:
     """Split a ``FreehandStroke`` against a swept capsule, returning dirty Bezier bounds."""
     points: tuple[QPoint, ...] = stroke.points
@@ -399,8 +406,13 @@ def _split_freehand_stroke(
             fragments=(stroke,), modified=False, dirty_rect=QRect()
         )
 
+    effective_radius: float = radius + extra_stroke_half_width(
+        stroke.line_width, DEFAULT_STROKE_LINE_WIDTH
+    )
+    effective_aabb: QRect = _capsule_aabb(cap_start, cap_end, effective_radius)
+
     # O(1) AABB rejection before walking polyline segments
-    if not stroke.bounding_rect(padding=0).intersects(cap_aabb):
+    if not stroke.bounding_rect(padding=0).intersects(effective_aabb):
         return StrokeSplitResult(
             fragments=(stroke,), modified=False, dirty_rect=QRect()
         )
@@ -410,6 +422,7 @@ def _split_freehand_stroke(
     modified: bool = False
     dirty_rect: QRect = QRect()
     num_segments: int = num_points - 1
+    strip_pad: int = _crosshair_strip_padding(stroke.line_width)
 
     def flush_chain() -> None:
         nonlocal current_chain
@@ -422,7 +435,7 @@ def _split_freehand_stroke(
         seg_end: QPoint = points[seg_index + 1]
 
         kept = subtract_capsule_from_segment(
-            seg_start, seg_end, cap_start, cap_end, radius
+            seg_start, seg_end, cap_start, cap_end, effective_radius
         )
         if kept is None:
             if not current_chain:
@@ -435,7 +448,7 @@ def _split_freehand_stroke(
         # Bezier curvature shifts outside the capsule rect repaint cleanly (ADR 4).
         for adj_index in range(max(0, seg_index - 1), min(num_segments, seg_index + 2)):
             adj_rect: QRect = _segment_dirty_rect(
-                points[adj_index], points[adj_index + 1]
+                points[adj_index], points[adj_index + 1], strip_pad
             )
             dirty_rect = (
                 adj_rect if dirty_rect.isEmpty() else dirty_rect.united(adj_rect)
@@ -467,14 +480,16 @@ def _split_freehand_stroke(
 
     fragments: list[Stroke] = []
     for chain in chains:
-        rebuilt: FreehandStroke | None = _chain_to_freehand_stroke(chain)
+        rebuilt: FreehandStroke | None = _chain_to_freehand_stroke(
+            chain, line_width=stroke.line_width
+        )
         if rebuilt is not None:
             fragments.append(rebuilt)
 
     return StrokeSplitResult(
         fragments=tuple(fragments),
         modified=True,
-        dirty_rect=dirty_rect,
+        dirty_rect=dirty_rect.united(effective_aabb),
     )
 
 
@@ -594,19 +609,22 @@ def subtract_capsule_from_stroke(
     """
     if not math.isfinite(radius) or radius < 0.0:
         raise ValueError("Capsule radius must be finite and non-negative.")
-    cap_aabb: QRect = _capsule_aabb(cap_start, cap_end, radius)
 
     if isinstance(stroke, StraightLineStroke):
+        effective_radius: float = radius + extra_stroke_half_width(
+            stroke.line_width, DEFAULT_STROKE_LINE_WIDTH
+        )
+        effective_aabb: QRect = _capsule_aabb(cap_start, cap_end, effective_radius)
         if (
             not QRect(stroke.start_point, stroke.end_point)
             .normalized()
-            .intersects(cap_aabb)
+            .intersects(effective_aabb)
         ):
             return StrokeSplitResult(
                 fragments=(stroke,), modified=False, dirty_rect=QRect()
             )
         kept = subtract_capsule_from_segment(
-            stroke.start_point, stroke.end_point, cap_start, cap_end, radius
+            stroke.start_point, stroke.end_point, cap_start, cap_end, effective_radius
         )
         if kept is None:
             return StrokeSplitResult(
@@ -614,23 +632,36 @@ def subtract_capsule_from_stroke(
             )
         return StrokeSplitResult(
             fragments=tuple(
-                StraightLineStroke(start_point=s, end_point=e) for s, e in kept
+                StraightLineStroke(
+                    start_point=s,
+                    end_point=e,
+                    line_width=stroke.line_width,
+                )
+                for s, e in kept
             ),
             modified=True,
-            dirty_rect=cap_aabb,
+            dirty_rect=_segment_dirty_rect(
+                stroke.start_point,
+                stroke.end_point,
+                _crosshair_strip_padding(stroke.line_width),
+            ).united(effective_aabb),
         )
 
     if isinstance(stroke, AxisAlignedRulerStroke):
+        effective_radius = radius + extra_stroke_half_width(
+            stroke.line_width, DEFAULT_STROKE_LINE_WIDTH
+        )
+        effective_aabb = _capsule_aabb(cap_start, cap_end, effective_radius)
         if (
             not QRect(stroke.start_point, stroke.end_point)
             .normalized()
-            .intersects(cap_aabb)
+            .intersects(effective_aabb)
         ):
             return StrokeSplitResult(
                 fragments=(stroke,), modified=False, dirty_rect=QRect()
             )
         kept = subtract_capsule_from_segment(
-            stroke.start_point, stroke.end_point, cap_start, cap_end, radius
+            stroke.start_point, stroke.end_point, cap_start, cap_end, effective_radius
         )
         if kept is None:
             return StrokeSplitResult(
@@ -642,11 +673,16 @@ def subtract_capsule_from_stroke(
                     start_point=s,
                     end_point=e,
                     is_vertical=stroke.is_vertical,
+                    line_width=stroke.line_width,
                 )
                 for s, e in kept
             ),
             modified=True,
-            dirty_rect=cap_aabb,
+            dirty_rect=_segment_dirty_rect(
+                stroke.start_point,
+                stroke.end_point,
+                _crosshair_strip_padding(stroke.line_width),
+            ).united(effective_aabb),
         )
 
     if isinstance(stroke, CrosshairSegmentStroke):
@@ -656,10 +692,8 @@ def subtract_capsule_from_stroke(
             return StrokeSplitResult(
                 fragments=(stroke,), modified=False, dirty_rect=QRect()
             )
-        effective_radius: float = radius + _extra_crosshair_half_width(
-            stroke.line_width
-        )
-        effective_aabb: QRect = _capsule_aabb(cap_start, cap_end, effective_radius)
+        effective_radius = radius + _extra_crosshair_half_width(stroke.line_width)
+        effective_aabb = _capsule_aabb(cap_start, cap_end, effective_radius)
         if (
             not QRect(stroke.start_point, stroke.end_point)
             .normalized()
@@ -697,7 +731,7 @@ def subtract_capsule_from_stroke(
         )
 
     if isinstance(stroke, FreehandStroke):
-        return _split_freehand_stroke(stroke, cap_start, cap_end, radius, cap_aabb)
+        return _split_freehand_stroke(stroke, cap_start, cap_end, radius)
 
     if isinstance(stroke, FullscreenCrosshairStroke):
         return _split_fullscreen_crosshair(
