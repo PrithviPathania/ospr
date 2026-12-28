@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 import tempfile
@@ -10,8 +11,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths
 
+from ospr.diagnostics.logging_setup import log_event
 from ospr.settings.models import MAX_SETTINGS_FILE_BYTES, AppSettings
 
+_LOGGER: logging.Logger = logging.getLogger(__name__)
 SETTINGS_FILENAME: str = "settings.json"
 SETTINGS_BACKUP_SUFFIX: str = ".bak"
 
@@ -113,32 +116,82 @@ class SettingsStore:
 
         try:
             stat_result = self._config_path.stat()
-        except OSError:
+        except FileNotFoundError:
+            return AppSettings()
+        except OSError as exc:
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "settings_load_failed",
+                "Failed to stat settings.json; falling back to defaults.",
+                fields={"reason": "stat_error", "error_type": type(exc).__name__},
+            )
             return AppSettings()
 
-        if (
-            not stat.S_ISREG(stat_result.st_mode)
-            or stat_result.st_size > MAX_SETTINGS_FILE_BYTES
-        ):
+        if not stat.S_ISREG(stat_result.st_mode):
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "settings_load_failed",
+                "settings.json is not a regular file; falling back to defaults.",
+                fields={"reason": "not_regular_file"},
+            )
+            return AppSettings()
+        if stat_result.st_size > MAX_SETTINGS_FILE_BYTES:
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "settings_load_failed",
+                "settings.json exceeds size cap; falling back to defaults.",
+                fields={"reason": "oversized"},
+            )
             return AppSettings()
 
         try:
             with self._config_path.open("rb") as handle:
                 raw_bytes: bytes = handle.read(MAX_SETTINGS_FILE_BYTES + 1)
-        except OSError:
+        except OSError as exc:
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "settings_load_failed",
+                "Failed to read settings.json; falling back to defaults.",
+                fields={"reason": "read_error", "error_type": type(exc).__name__},
+            )
             return AppSettings()
 
         if len(raw_bytes) > MAX_SETTINGS_FILE_BYTES:
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "settings_load_failed",
+                "settings.json exceeded read cap; falling back to defaults.",
+                fields={"reason": "oversized"},
+            )
             return AppSettings()
 
         try:
             decoded_text: str = raw_bytes.decode("utf-8")
             parsed: object = json.loads(decoded_text)
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "settings_load_failed",
+                "Corrupt settings.json rejected; preserving backup and using defaults.",
+                fields={"reason": "parse_error", "error_type": type(exc).__name__},
+            )
             self._preserve_corrupt_backup(raw_bytes)
             return AppSettings()
 
         if not isinstance(parsed, dict):
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "settings_load_failed",
+                "Non-object settings.json rejected; preserving backup and using defaults.",
+                fields={"reason": "non_dict"},
+            )
             self._preserve_corrupt_backup(raw_bytes)
             return AppSettings()
 
@@ -177,7 +230,14 @@ class SettingsStore:
                 os.fsync(tmp_file.fileno())
             temp_path.replace(self._config_path)
             return True
-        except OSError:
+        except OSError as exc:
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "settings_save_failed",
+                "Failed to persist settings.json.",
+                fields={"error_type": type(exc).__name__},
+            )
             if temp_path is not None:
                 try:
                     temp_path.unlink(missing_ok=True)

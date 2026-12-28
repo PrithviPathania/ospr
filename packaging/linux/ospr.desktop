@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=OSPR
+GenericName=On Screen Pen Ruler
+Comment=Minimal, offline desktop screen-drawing and pixel-measurement overlay (X11 required for global hotkeys)
+Exec=OSPR
+Icon=ospr
+Terminal=false
+Categories=Graphics;Utility;
+Keywords=overlay;ruler;drawing;annotation;crosshair;measurement;
+StartupWMClass=OSPR

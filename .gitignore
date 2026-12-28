@@ -18,5 +18,8 @@ env/
 .mypy_cache/
 .ruff_cache/
 
+# Build-time generated version metadata (ADR 9)
+ospr/_build_info.py
+
 # Environment variables
 .env

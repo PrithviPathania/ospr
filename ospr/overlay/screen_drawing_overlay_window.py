@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import math
 import sys
 from collections.abc import Iterable
@@ -27,6 +28,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
+from ospr.diagnostics.logging_setup import log_event, log_once
 from ospr.history.commands import (
     EraseStrokesCommand,
     HistoryCommand,
@@ -71,6 +73,7 @@ _SWP_FRAMECHANGED: int = 0x0020
 
 _DIRTY_RECT_PADDING: int = 12
 _ERASER_SEARCH_RADIUS: float = DEFAULT_ERASER_RADIUS
+_LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,55 +189,84 @@ def _apply_windows_click_through(window_handle: int, click_through: bool) -> boo
 
     from ctypes import wintypes
 
-    user32 = ctypes.windll.user32
-    is_64bit: bool = ctypes.sizeof(ctypes.c_void_p) == 8
-    style_type = ctypes.c_ssize_t if is_64bit else ctypes.c_long
+    try:
+        user32 = ctypes.windll.user32
+        is_64bit: bool = ctypes.sizeof(ctypes.c_void_p) == 8
+        style_type = ctypes.c_ssize_t if is_64bit else ctypes.c_long
 
-    get_window_long = user32.GetWindowLongPtrW if is_64bit else user32.GetWindowLongW
-    set_window_long = user32.SetWindowLongPtrW if is_64bit else user32.SetWindowLongW
-
-    get_window_long.argtypes = [wintypes.HWND, ctypes.c_int]
-    get_window_long.restype = style_type
-
-    set_window_long.argtypes = [wintypes.HWND, ctypes.c_int, style_type]
-    set_window_long.restype = style_type
-
-    set_window_pos = user32.SetWindowPos
-    set_window_pos.argtypes = [
-        wintypes.HWND,
-        wintypes.HWND,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        wintypes.UINT,
-    ]
-    set_window_pos.restype = wintypes.BOOL
-
-    hwnd = wintypes.HWND(window_handle)
-    current_ex_style: int = int(get_window_long(hwnd, _GWL_EXSTYLE))
-
-    if click_through:
-        updated_ex_style: int = current_ex_style | _WS_EX_LAYERED | _WS_EX_TRANSPARENT
-    else:
-        updated_ex_style = (current_ex_style | _WS_EX_LAYERED) & ~_WS_EX_TRANSPARENT
-
-    if updated_ex_style != current_ex_style:
-        set_window_long(hwnd, _GWL_EXSTYLE, updated_ex_style)
-        set_window_pos(
-            hwnd,
-            0,
-            0,
-            0,
-            0,
-            0,
-            _SWP_NOMOVE
-            | _SWP_NOSIZE
-            | _SWP_NOZORDER
-            | _SWP_NOACTIVATE
-            | _SWP_FRAMECHANGED,
+        get_window_long = (
+            user32.GetWindowLongPtrW if is_64bit else user32.GetWindowLongW
         )
-    return True
+        set_window_long = (
+            user32.SetWindowLongPtrW if is_64bit else user32.SetWindowLongW
+        )
+
+        get_window_long.argtypes = [wintypes.HWND, ctypes.c_int]
+        get_window_long.restype = style_type
+
+        set_window_long.argtypes = [wintypes.HWND, ctypes.c_int, style_type]
+        set_window_long.restype = style_type
+
+        set_window_pos = user32.SetWindowPos
+        set_window_pos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        set_window_pos.restype = wintypes.BOOL
+
+        hwnd = wintypes.HWND(window_handle)
+        current_ex_style: int = int(get_window_long(hwnd, _GWL_EXSTYLE))
+
+        if click_through:
+            updated_ex_style: int = (
+                current_ex_style | _WS_EX_LAYERED | _WS_EX_TRANSPARENT
+            )
+        else:
+            updated_ex_style = (current_ex_style | _WS_EX_LAYERED) & ~_WS_EX_TRANSPARENT
+
+        if updated_ex_style != current_ex_style:
+            set_window_long(hwnd, _GWL_EXSTYLE, updated_ex_style)
+            pos_ok = set_window_pos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                _SWP_NOMOVE
+                | _SWP_NOSIZE
+                | _SWP_NOZORDER
+                | _SWP_NOACTIVATE
+                | _SWP_FRAMECHANGED,
+            )
+            if not pos_ok:
+                log_once(
+                    _LOGGER,
+                    logging.WARNING,
+                    "win32_click_through_set_window_pos_failed",
+                    "Win32 SetWindowPos returned failure while updating click-through.",
+                    event="win32_click_through_failed",
+                    fields={"click_through": click_through, "reason": "set_window_pos"},
+                )
+        return True
+    except (OSError, AttributeError) as exc:
+        log_once(
+            _LOGGER,
+            logging.WARNING,
+            "win32_click_through_exception",
+            "Win32 click-through update raised an error.",
+            event="win32_click_through_failed",
+            fields={
+                "click_through": click_through,
+                "error_type": type(exc).__name__,
+            },
+        )
+        return False
 
 
 class ScreenDrawingOverlayWindow(QWidget):
@@ -709,6 +741,17 @@ class ScreenDrawingOverlayWindow(QWidget):
             screen.geometryChanged.connect(self._on_screen_geometry_changed)
         self._configure_virtual_desktop_geometry()
         self._section_eraser_tool.set_canvas_bounds(self.rect())
+        log_event(
+            _LOGGER,
+            logging.DEBUG,
+            "screens_changed",
+            "Updated overlay virtual desktop geometry after screen topology change.",
+            fields={
+                "screen_count": len(QApplication.screens()),
+                "width": self.width(),
+                "height": self.height(),
+            },
+        )
         self.update()
         self.display_geometry_changed.emit()
 
@@ -747,10 +790,20 @@ class ScreenDrawingOverlayWindow(QWidget):
                 )
 
         widget_dpr: float = float(self.devicePixelRatioF())
+        resolved_dpr: float = widget_dpr if widget_dpr > 0.0 else 1.0
+        if screen is None:
+            log_once(
+                _LOGGER,
+                logging.DEBUG,
+                "display_context_fallback_no_screen",
+                "Falling back to overlay rect for DisplayContext (no QScreen resolved).",
+                event="display_context_fallback",
+                fields={"dpr": resolved_dpr, "reason": "no_screen"},
+            )
         return DisplayContext(
             screen=screen,
             screen_bounds=self.rect(),
-            device_pixel_ratio=widget_dpr if widget_dpr > 0.0 else 1.0,
+            device_pixel_ratio=resolved_dpr,
         )
 
     def _update_ruler_display_context(self, reference_point: QPoint) -> None:
@@ -863,6 +916,13 @@ class ScreenDrawingOverlayWindow(QWidget):
                 self.update(previous_hud)
 
         self._apply_click_through_state(is_standby)
+        log_event(
+            _LOGGER,
+            logging.INFO,
+            "overlay_mode_changed",
+            f"Overlay mode changed to {self._mode.value}.",
+            fields={"mode": self._mode.value},
+        )
         self.mode_changed.emit(self._mode)
         self.update()
 
@@ -893,6 +953,19 @@ class ScreenDrawingOverlayWindow(QWidget):
         self._section_eraser_tool.clear_preview()
         self._pen_size_controller.clear_preview()
         self._active_tool = tool
+        if tool is not previous_tool:
+            log_event(
+                _LOGGER,
+                logging.INFO,
+                "active_tool_changed",
+                "Active overlay tool changed.",
+                fields={
+                    "tool": tool.value if tool is not None else "none",
+                    "previous_tool": (
+                        previous_tool.value if previous_tool is not None else "none"
+                    ),
+                },
+            )
 
         target_mode: OverlayMode = (
             OverlayMode.INTERACTIVE if tool is not None else OverlayMode.STANDBY
@@ -1440,10 +1513,19 @@ class ScreenDrawingOverlayWindow(QWidget):
         step_delta = int(
             getattr(QWheelEvent, "DefaultDeltasPerStep", DEFAULT_WHEEL_DELTA_PER_STEP)
         )
+        previous_zoom: float = self._crosshair_tool.zoom_factor
         self._crosshair_tool.apply_wheel_delta(
             event.angleDelta().y(),
             step_delta=step_delta,
         )
+        if self._crosshair_tool.zoom_factor != previous_zoom:
+            log_event(
+                _LOGGER,
+                logging.DEBUG,
+                "crosshair_zoom_changed",
+                "Crosshair zoom level changed.",
+                fields={"zoom_level": self._crosshair_tool.zoom_factor},
+            )
 
         new_padding: int = self._crosshair_tool.current_strip_padding(
             _DIRTY_RECT_PADDING

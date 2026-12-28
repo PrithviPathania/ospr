@@ -62,7 +62,7 @@ We will expose deterministic, offline, zero-`subprocess` version and build metad
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

@@ -21,16 +21,45 @@ OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and 
 - **Dark / Light Mode & Configurable Toolbar Size (`Settings → General`)**: Switch live between WCAG-AA **Dark** (default) and **Light** UI chrome across the floating toolbar backgrounds/borders, right-click flyout popups, Ruler/Crosshair HUD pills, and Settings/About dialogs (preserving the original `#1E3A5F` blue toolbar SVG icons, annotation ink colors, and overlay hit-testing). Scale the floating toolbar across four crisp integer-aligned presets—**Small (`0.75×`)**, **Medium (`1.0×`, default)**, **Large (`1.25×`)**, and **Extra Large (`1.5×`)**—or dial any **Custom (`50%`–`250%`)** scale live with the horizontal slider, backed by automatic height/width clamping so every button stays reachable on screen.
 - **User-Configurable Global Keybinds (`Settings → Keybinds`, ADR 17)**: Rebind any of OSPR's eight global actions (defaults `F1`–`F8`) live to `F1`–`F20` or validated non-Shift modifier chords (`Ctrl`/`Alt`/`Meta` + optional `Shift` + `F1`–`F20`/`A`–`Z`/`0`–`9`), persisted inside `settings.json` with strict allowlist enforcement (rejects bare printable keys, Shift-only chords, `Space`/`Tab`/`Enter`/`Backspace`/`Delete`/`Escape`, OS-reserved shortcuts, and `Ctrl+Z`/`Ctrl+Y`), duplicate conflict detection, automatic listener suspension during capture, live tooltip/popup label sync, per-action resets, and one-click `"Reset Keybinds to Defaults"`.
 - **Canvas Presets, 10 Quick-Load Slots & `.ospr.json` Export/Import (ADR 1)**: Save, rename, overwrite (with inline confirmation), export, clear, and zero-latency hot-load up to 10 local presets via the **Presets** panel (`2×5` grid with vector-only RAM thumbnails — **never** desktop screenshots). Loading any slot or imported `.ospr.json` file is fully undoable via `ReplaceStrokesCommand` and applies saved `tool_config` parameters (`eraser_radius`, `crosshair_opacity`, `section_eraser_radius`, `pen_line_width`, `ruler_line_width`). Supports local focus-only keys `1`–`9` and `0` without adding global hotkeys.
-- **Modeless Settings, Keybinds & Offline About (`Settings`)**: Click the bottom **Settings** gear button to open a single-instance modeless `SettingsDialog` (automatically transitioning the overlay to click-through Standby and hiding when an interactive tool activates). Includes atomic per-user JSON persistence (`settings.json`, zero Windows Registry / `QSettings`), live **Theme** and **Toolbar Size** controls, interactive **Keybinds** customization + read-only local modifier reference, and a strictly offline **About** tab with OSPR's Home Page (`https://ospr-web.vercel.app/`), bundled GPLv3 `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, platform deployment notes, and a plain-language **Privacy & PIPA** disclosure.
+- **Modeless Settings, Keybinds, Build Display, Offline About & Diagnostics (`Settings`, ADRs 5, 6, 9 & 11)**: Click the bottom **Settings** gear button to open a single-instance modeless `SettingsDialog` (automatically transitioning the overlay to click-through Standby and hiding when an interactive tool activates). Includes atomic per-user JSON persistence (`settings.json`, zero Windows Registry / `QSettings`), live **Theme** and **Toolbar Size** controls, interactive **Keybinds** customization + read-only local modifier reference, build/runtime metadata (`short_label()` in the footer, full version/build/runtime lines + **Copy Build Info** in **About**, and `distribution`/`BUILD_CHANNEL` in **Deployment & Platform**), a strictly offline **About** tab with bundled GPLv3 `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, and **Privacy & PIPA** disclosure, plus an **About → Diagnostics** sub-tab with opt-in verbose logging, redacted manual ZIP support export, and one-click **Clear Logs**.
 
 ## Installation
 
-### Prerequisites
+### Native Desktop Packages (GitHub Releases — ADR 10)
+
+Self-contained native bundles (built with PyInstaller `--onedir` and pruned unused Qt modules) are published on [GitHub Releases](https://github.com/PrithviPathania/ospr/releases):
+
+- **Windows (`x86_64`):** Portable `.zip` or per-user Inno Setup installer (`ospr-<version>-windows-x86_64-setup.exe`, installing to `%LOCALAPPDATA%\Programs\OSPR` without UAC elevation and preserving `%LOCALAPPDATA%\OSPR\` across upgrades).
+- **macOS (`arm64`):** `.dmg` / `.zip` containing `OSPR.app` (requires granting Accessibility permission under **System Settings → Privacy & Security → Accessibility** for global hotkeys; no Screen Recording permission needed).
+- **Linux (`x86_64`, X11):** `.tar.gz` archive containing `OSPR/`, an `ospr.desktop` launcher, and `ospr.svg` icon (X11 required for global hotkeys).
+- **Python packages:** Standard `wheel` (`.whl`) and `sdist` (`.tar.gz`) are also attached to each release alongside the tagged GPLv3 Section 6 Source Code archive.
+
+#### Verifying Downloads & Phase 0 Unsigned-Binary Guidance
+
+Every release publishes a unified `SHA256SUMS.txt` and GitHub Actions SLSA build-provenance attestations (`actions/attest-build-provenance`):
+
+```bash
+# Linux / macOS SHA-256 verification
+sha256sum -c SHA256SUMS.txt   # or: shasum -a 256 -c SHA256SUMS.txt
+
+# Windows (PowerShell) SHA-256 verification
+Get-FileHash .\ospr-<version>-windows-x86_64-setup.exe -Algorithm SHA256
+
+# Optional SLSA build provenance check via GitHub CLI
+gh attestation verify <downloaded-file> --repo PrithviPathania/ospr
+```
+
+- **Phase 0 unsigned builds:** Until Phase 1 commercial Windows code-signing and Apple Developer notarization credentials are provisioned, native binaries are unsigned. Windows SmartScreen ("Windows protected your PC" → *More info* → *Run anyway*) and macOS Gatekeeper may display an unrecognized-developer warning on first launch, and macOS may require re-authorizing Accessibility permission after an upgrade. Always verify `SHA256SUMS.txt` before running.
+- **Strictly offline manual updates:** OSPR has zero background network checks and no auto-updater. Compare your running build in **Settings → About** (or `ospr --version`) against GitHub Releases and install the newer version over your existing installation; your local `settings.json` and `presets/` are preserved automatically.
+
+### Running from Source
+
+#### Prerequisites
 
 - **Python 3.11+**
 - Runtime dependencies in `requirements.txt` (`PySide6-Essentials==6.12.0`, `pynput==1.8.2`)
 
-### Setup
+#### Setup
 
 Clone the repository and install dependencies inside a virtual environment:
 
@@ -48,13 +77,21 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### Running OSPR
+### Running OSPR & CLI Flags
 
-**Running the app:** `python run.py` (or `python -m ospr`)
+**Running the app:** `python run.py` (or `python -m ospr`, or `ospr` when installed from a wheel)
 
 ```bash
 python run.py
 ```
+
+**Supported CLI flags (ADRs 9, 10 & 11):**
+
+| Flag | Behavior |
+| :--- | :--- |
+| `--version` / `-V` | Prints privacy-safe OSPR version, build metadata (`commit`, `channel`, `date`, `mode`), runtime versions (`Python`, `PySide6`, `Qt`, `pynput`), and OS/architecture summary and exits `0` immediately—even in headless environments without a display server or Accessibility permissions. |
+| `--version-output <FILE>` | Writes the same version and build metadata to `<FILE>` (UTF-8) and exits `0` (useful for windowed `console=False` frozen builds where `stdout` is detached). |
+| `--debug-log` | Enables verbose `DEBUG` diagnostic logging (plus `stderr` output and `crash.log` native signal capture) for the **current session only**, without modifying `settings.json`. |
 
 ### Running Tests
 
@@ -222,18 +259,20 @@ Open **Settings → Keybinds** to customize any of OSPR's eight global hotkeys (
 
 ![OSPR Settings Keybinds tab showing customizable Global Hotkeys with live chord binding and conflict warning alongside separated read-only Canvas, Tool, and Presets controls](docs/images/guide/12-settings-keybinds.png)
 
-### 13. Offline About, License, Deployment & Privacy / PIPA Notice (ADR 6)
+### 13. Offline About, Build Display, License, Deployment & Privacy / PIPA Notice (ADRs 6, 9 & 10)
 
 Open **Settings → About** for a strictly offline native Qt summary (zero `QWebEngineView`, zero background network requests) featuring:
 
-- **Header & Project Links:** High-contrast 64×64 OSPR logo, running version badge, **Copy Build Info** button (non-identifying version/runtime/platform summary), **Home Page** ([https://ospr-web.vercel.app/](https://ospr-web.vercel.app/)), and **Source Code** ([https://github.com/PrithviPathania/ospr](https://github.com/PrithviPathania/ospr)) rendered as selectable plain text and explicit user-click links.
+- **Header, Build Metadata & Project Links (ADR 9):** High-contrast 64×64 OSPR logo, concise `short_label()` version pill (also displayed in `SettingsDialog`'s bottom-left footer), selectable Build/Runtime/Platform metadata lines (`commit`, `channel`, `date`, `mode`, Python/PySide6/Qt/pynput versions, and privacy-minimal OS/architecture summary), **Copy Build Info** button (writes `detailed_text()` to clipboard with `"Copied"` feedback), **Home Page** ([https://ospr-web.vercel.app/](https://ospr-web.vercel.app/)), and **Source Code** ([https://github.com/PrithviPathania/ospr](https://github.com/PrithviPathania/ospr)) rendered as selectable plain text and explicit user-click links.
 - **License & Third-Party Notices:** GPLv3 Appropriate Legal Notices (copyright, *ABSOLUTELY NO WARRANTY* per GPLv3 Sections 15–16, redistribution terms, Source Code) above the full bundled verbatim `LICENSE.txt`, plus curated `THIRD_PARTY_NOTICES.txt` (`PySide6-Essentials`, `shiboken6`, `pynput`, and `six` MIT notice) loaded via `importlib.resources`.
-- **Deployment & Platform:** Runtime prerequisites, Windows UIPI, macOS Accessibility, Linux X11/Wayland notes, and the GPLv3 Section 6 binary redistribution checklist.
-- **Privacy & PIPA:** Displays the resolved local configuration directory with a **Copy Path** button, honest disclosure of OS input scope and local JSON persistence, full user deletion control, maintainer privacy contact, and a non-legal-advice disclaimer.
+- **Deployment & Platform (ADR 10):** Displays the active `Distribution Mode` (`frozen` vs `source/package`) and `Build Channel` (`dev`, `nightly`, `rc`, `release`) above runtime prerequisites, Windows UIPI & per-user installer notes, macOS Accessibility notes, Linux X11/Wayland notes, offline update verification guidance, and the GPLv3 Section 6 binary redistribution checklist.
+- **Privacy & PIPA:** Displays the resolved local configuration directory with a **Copy Path** button, honest disclosure of OS input scope, local JSON persistence, and OS-standard rotating diagnostic log storage/retention/redaction rules, full user deletion control, maintainer privacy contact, and a non-legal-advice disclaimer.
 
-![OSPR Settings About tab on the License sub-tab showing the high-contrast 64x64 logo, Home Page link, Source Code link, GPLv3 Appropriate Legal Notices, and bundled LICENSE.txt](docs/images/guide/13-settings-about-license.png)
+![OSPR Settings About tab on the License sub-tab showing the high-contrast 64x64 logo, Build and Runtime header lines, Copy Build Info button, 5 sub-tabs, GPLv3 Appropriate Legal Notices, and bundled LICENSE.txt](docs/images/guide/13-settings-about-license.png)
 
-![OSPR Settings About tab on the Privacy and PIPA sub-tab showing the local configuration folder, Copy Path button, and offline PIPA privacy disclosure](docs/images/guide/14-settings-about-privacy.png)
+![OSPR Settings About tab on the Deployment and Platform sub-tab showing packaged build metadata, Distribution Mode, Build Channel, and platform notes](docs/images/guide/20-settings-about-deployment-build-info.png)
+
+![OSPR Settings About tab on the Privacy and PIPA sub-tab showing the local configuration folder, Copy Path button, and local config and diagnostic log disclosures](docs/images/guide/14-settings-about-privacy.png)
 
 ### 14. Dark / Light Mode Toggle (ADR 7)
 
@@ -278,6 +317,21 @@ Click the **Presets** button in the floating toolbar's bottom utility group (dir
 ![OSPR Presets panel in Dark mode displaying the 2x5 slot grid with vector-only stroke thumbnails, inline overwrite confirmation on Slot 2, and non-blocking 4K resolution mismatch banner](docs/images/guide/18-presets-panel-dark.png)
 
 ![OSPR Presets panel in Light mode showing high-contrast cards, vector-only stroke previews including carved OddEvenFill geometry, dimmed empty-slot buttons, and synthetic config path](docs/images/guide/19-presets-panel-light.png)
+
+### 17. Offline Diagnostic Logging & Support Bundle Export (`Settings → About → Diagnostics`, ADR 11)
+
+Open **Settings → About → Diagnostics** to manage OSPR's strictly offline, bounded diagnostic logging without leaving the app or touching remote servers:
+
+- **Minimal by default (`WARNING`+, lazy file creation):** Clean sessions with no warnings create **zero** log directories or files (`delay=True`). Logs are formatted as single-line UTF-8 JSON Lines (preventing CRLF injection), capped at **4 MiB total** (`1 MiB × 4` rotating files: `ospr.log` and `ospr.log.1`–`.3`) with **14-day** automatic startup cleanup and owner-only POSIX permissions (`0700` folder, `0600` files).
+- **Per-OS standard log directories:**
+  - **Windows:** `%LOCALAPPDATA%\OSPR\logs\`
+  - **macOS:** `~/Library/Logs/OSPR/`
+  - **Linux:** `$XDG_STATE_HOME/OSPR/logs/` (when set and absolute) or `~/.local/state/OSPR/logs/`
+- **Opt-in Verbose Mode & `--debug-log`:** Toggle **Enable Diagnostic Logging (Verbose)** (persisted in `settings.json` so startup bugs can be captured across a restart, and reset to off by **Reset to Defaults** without touching `UndoRedoHistory`) or pass `--debug-log` for a one-shot verbose session without editing `settings.json`. Verbose mode records `INFO`/`DEBUG` lifecycle events and activates `faulthandler` → `crash.log` (capped at `256 KiB`).
+- **Strict privacy & automated redaction:** `GlobalHotkeyListener._handle_key_press()` invokes **zero** logging calls. OSPR never logs keystrokes, raw cursor coordinates, stroke points, desktop pixels, preset names, or other windows' titles. Every record passes through `RedactingFilter`, masking home directories (`<HOME>`), OS user paths (`<USER_PATH>`), usernames (`<USER>`), emails (`<REDACTED_EMAIL>`), URI credentials, and bearer/API tokens (`<REDACTED_TOKEN>`).
+- **Manual Export Support Logs & Clear Logs:** Click **Copy Path** to copy the log folder path, **Export Support Logs…** (always enabled, defensively switches the overlay to Standby before opening the save dialog, re-redacts all log lines, and atomically writes a human-inspectable `ZIP_DEFLATED` archive containing `system-info.txt`, `README.txt`, and any present logs), or **Clear Logs** to flush/close handlers, delete all local log files, and reset the lazy handler.
+
+![OSPR Settings About Diagnostics sub-tab in Dark mode with verbose logging enabled and Light mode in default minimal state showing Log Folder, Copy Path, Export Support Logs, and Clear Logs](docs/images/guide/21-settings-about-diagnostics-dark-and-light.png)
 
 ## Platform Caveats
 

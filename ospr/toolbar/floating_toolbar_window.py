@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from importlib.resources import as_file, files
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ospr.diagnostics.logging_setup import log_event, log_once
 from ospr.hotkeys.global_hotkey_listener import HotkeyBindings
 from ospr.models.stroke import (
     DEFAULT_STROKE_LINE_WIDTH,
@@ -63,6 +65,7 @@ from ospr.tools.section_eraser_tool import DEFAULT_SECTION_ERASER_RADIUS
 _INITIAL_SCREEN_MARGIN: int = 12
 _CLAMP_SCREEN_MARGIN: int = 8
 _EFFECTIVE_HEIGHT_MARGIN: int = 16
+_LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
 def _load_tinted_svg_pixmap(
@@ -74,6 +77,14 @@ def _load_tinted_svg_pixmap(
     """Render an SVG asset from ``ospr/assets`` onto a tinted HiDPI ``QPixmap``."""
     resource = files("ospr").joinpath("assets", icon_filename)
     if not resource.is_file():
+        log_once(
+            _LOGGER,
+            logging.WARNING,
+            f"missing_svg_asset:{icon_filename}",
+            f"Missing bundled toolbar SVG asset: {icon_filename}",
+            event="asset_load_failed",
+            fields={"asset": icon_filename, "reason": "not_found"},
+        )
         raise FileNotFoundError(f"Missing toolbar SVG asset: {icon_filename}")
 
     scale: float = max(1.0, float(device_pixel_ratio))
@@ -86,6 +97,14 @@ def _load_tinted_svg_pixmap(
     with as_file(resource) as svg_path:
         renderer: QSvgRenderer = QSvgRenderer(str(svg_path))
         if not renderer.isValid():
+            log_once(
+                _LOGGER,
+                logging.WARNING,
+                f"invalid_svg_asset:{icon_filename}",
+                f"Invalid bundled toolbar SVG asset: {icon_filename}",
+                event="asset_load_failed",
+                fields={"asset": icon_filename, "reason": "invalid_svg"},
+            )
             raise ValueError(f"Invalid toolbar SVG asset: {icon_filename}")
         painter: QPainter = QPainter(pixmap)
         try:
@@ -675,6 +694,20 @@ class FloatingToolbarWindow(QWidget):
                 available_width=bounds.width(),
                 margin=_EFFECTIVE_HEIGHT_MARGIN,
             )
+            if effective_percent < requested_scale_percent:
+                log_once(
+                    _LOGGER,
+                    logging.WARNING,
+                    f"toolbar_custom_stepdown:{requested_scale_percent}->{effective_percent}",
+                    "Toolbar custom scale automatically stepped down to fit display.",
+                    event="toolbar_size_stepped_down",
+                    fields={
+                        "requested_size": ToolbarSize.CUSTOM.value,
+                        "effective_size": ToolbarSize.CUSTOM.value,
+                        "requested_percent": requested_scale_percent,
+                        "effective_percent": effective_percent,
+                    },
+                )
             return ToolbarSize.CUSTOM, effective_percent
 
         effective_preset: ToolbarSize = resolve_effective_toolbar_size(
@@ -685,6 +718,20 @@ class FloatingToolbarWindow(QWidget):
             available_width=bounds.width(),
             margin=_EFFECTIVE_HEIGHT_MARGIN,
         )
+        if effective_preset is not requested_size:
+            log_once(
+                _LOGGER,
+                logging.WARNING,
+                f"toolbar_preset_stepdown:{requested_size.value}->{effective_preset.value}",
+                "Toolbar size preset automatically stepped down to fit display.",
+                event="toolbar_size_stepped_down",
+                fields={
+                    "requested_size": requested_size.value,
+                    "effective_size": effective_preset.value,
+                    "requested_percent": TOOLBAR_SIZE_TO_PERCENT[requested_size],
+                    "effective_percent": TOOLBAR_SIZE_TO_PERCENT[effective_preset],
+                },
+            )
         return effective_preset, TOOLBAR_SIZE_TO_PERCENT[effective_preset]
 
     def _dismiss_open_popups(self) -> None:
@@ -845,6 +892,18 @@ class FloatingToolbarWindow(QWidget):
             or self._effective_size is not previous_effective
             or self._effective_scale_percent != previous_effective_percent
         ):
+            log_event(
+                _LOGGER,
+                logging.DEBUG,
+                "toolbar_size_applied",
+                "Applied toolbar sizing and screen clamp.",
+                fields={
+                    "requested_size": self._current_size.value,
+                    "effective_size": self._effective_size.value,
+                    "requested_percent": self._requested_scale_percent,
+                    "effective_percent": self._effective_scale_percent,
+                },
+            )
             self.effective_size_changed.emit(self._current_size, self._effective_size)
 
     def _reclamp_to_screen(
