@@ -87,6 +87,7 @@ class _PresetSlotCard(QFrame):
 
         self._name_label: QLabel = QLabel(f"Slot {slot}", self)
         self._name_label.setObjectName("slotNameLabel")
+        self._name_label.setTextFormat(Qt.TextFormat.PlainText)
         self._name_label.setToolTip(f"Slot {slot}")
 
         self._count_label: QLabel = QLabel("Empty", self)
@@ -446,6 +447,7 @@ class PresetsPanelWindow(QDialog):
         # Non-blocking dimension mismatch warning banner
         self._dimension_warning_label: QLabel = QLabel("", self)
         self._dimension_warning_label.setObjectName("warningLabel")
+        self._dimension_warning_label.setTextFormat(Qt.TextFormat.PlainText)
         self._dimension_warning_label.setWordWrap(True)
         self._dimension_warning_label.setVisible(False)
         root_layout.addWidget(self._dimension_warning_label)
@@ -453,6 +455,7 @@ class PresetsPanelWindow(QDialog):
         # Inline status / error feedback label
         self._feedback_label: QLabel = QLabel("", self)
         self._feedback_label.setObjectName("statusFeedbackLabel")
+        self._feedback_label.setTextFormat(Qt.TextFormat.PlainText)
         self._feedback_label.setWordWrap(True)
         self._feedback_label.setVisible(False)
         root_layout.addWidget(self._feedback_label)

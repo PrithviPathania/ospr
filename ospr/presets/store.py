@@ -112,7 +112,7 @@ class PresetStore:
             parsed: object = json.loads(
                 decoded, parse_constant=_reject_non_finite_constant
             )
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise PresetValidationError(f"Malformed JSON preset file: {exc}") from exc
 
         return Preset.from_dict(parsed)

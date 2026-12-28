@@ -96,82 +96,91 @@ def render_preset_thumbnail(
         painter.drawRect(canvas_rect)
 
         painter.save()
-        painter.setClipRect(canvas_rect)
-        painter.translate(offset_x, offset_y)
-        painter.scale(scale, scale)
+        try:
+            painter.setClipRect(canvas_rect)
+            painter.translate(offset_x, offset_y)
+            painter.scale(scale, scale)
 
-        def _scaled_width(raw_width: int) -> float:
-            # Keep hairline strokes clearly visible inside a compact thumbnail.
-            return max(1.2 / scale, float(raw_width))
+            def _scaled_width(raw_width: int) -> float:
+                # Keep hairline strokes clearly visible inside a compact thumbnail.
+                return max(1.2 / scale, float(raw_width))
 
-        for stroke in preset.strokes:
-            if isinstance(stroke, CarvedStroke):
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.fillPath(stroke.fill_path, _carved_color(stroke.style_kind))
-            elif isinstance(stroke, FreehandStroke):
-                pen: QPen = QPen(
-                    _COLOR_FREEHAND,
-                    _scaled_width(stroke.line_width),
-                    Qt.PenStyle.SolidLine,
-                    Qt.PenCapStyle.RoundCap,
-                    Qt.PenJoinStyle.RoundJoin,
-                )
-                painter.setPen(pen)
-                painter.drawPath(stroke.painter_path)
-            elif isinstance(stroke, StraightLineStroke):
-                pen = QPen(
-                    _COLOR_STRAIGHT,
-                    _scaled_width(stroke.line_width),
-                    Qt.PenStyle.SolidLine,
-                    Qt.PenCapStyle.RoundCap,
-                )
-                painter.setPen(pen)
-                painter.drawLine(QPointF(stroke.start_point), QPointF(stroke.end_point))
-            elif isinstance(stroke, AxisAlignedRulerStroke):
-                pen = QPen(
-                    _COLOR_RULER,
-                    _scaled_width(stroke.line_width),
-                    Qt.PenStyle.SolidLine,
-                    Qt.PenCapStyle.SquareCap,
-                )
-                painter.setPen(pen)
-                painter.drawLine(QPointF(stroke.start_point), QPointF(stroke.end_point))
-            elif isinstance(stroke, CrosshairSegmentStroke):
-                pen = QPen(
-                    _COLOR_CROSSHAIR,
-                    _scaled_width(stroke.line_width),
-                    Qt.PenStyle.SolidLine,
-                    Qt.PenCapStyle.FlatCap,
-                )
-                painter.setPen(pen)
-                painter.drawLine(QPointF(stroke.start_point), QPointF(stroke.end_point))
-            elif isinstance(stroke, FullscreenCrosshairStroke):
-                bounds: QRectF = (
-                    QRectF(stroke.screen_bounds)
-                    if stroke.screen_bounds is not None
-                    else QRectF(0.0, 0.0, canvas_w, canvas_h)
-                )
-                painter.save()
-                painter.setClipRect(bounds, Qt.ClipOperation.IntersectClip)
-                pen = QPen(
-                    _COLOR_CROSSHAIR,
-                    _scaled_width(stroke.line_width),
-                    Qt.PenStyle.DashLine,
-                )
-                painter.setPen(pen)
-                cx: float = float(stroke.center_point.x())
-                cy: float = float(stroke.center_point.y())
-                painter.drawLine(
-                    QPointF(bounds.left(), cy),
-                    QPointF(bounds.left() + bounds.width(), cy),
-                )
-                painter.drawLine(
-                    QPointF(cx, bounds.top()),
-                    QPointF(cx, bounds.top() + bounds.height()),
-                )
-                painter.restore()
-
-        painter.restore()
+            for stroke in preset.strokes:
+                if isinstance(stroke, CarvedStroke):
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.fillPath(stroke.fill_path, _carved_color(stroke.style_kind))
+                elif isinstance(stroke, FreehandStroke):
+                    pen: QPen = QPen(
+                        _COLOR_FREEHAND,
+                        _scaled_width(stroke.line_width),
+                        Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin,
+                    )
+                    painter.setPen(pen)
+                    painter.drawPath(stroke.painter_path)
+                elif isinstance(stroke, StraightLineStroke):
+                    pen = QPen(
+                        _COLOR_STRAIGHT,
+                        _scaled_width(stroke.line_width),
+                        Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap,
+                    )
+                    painter.setPen(pen)
+                    painter.drawLine(
+                        QPointF(stroke.start_point), QPointF(stroke.end_point)
+                    )
+                elif isinstance(stroke, AxisAlignedRulerStroke):
+                    pen = QPen(
+                        _COLOR_RULER,
+                        _scaled_width(stroke.line_width),
+                        Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.SquareCap,
+                    )
+                    painter.setPen(pen)
+                    painter.drawLine(
+                        QPointF(stroke.start_point), QPointF(stroke.end_point)
+                    )
+                elif isinstance(stroke, CrosshairSegmentStroke):
+                    pen = QPen(
+                        _COLOR_CROSSHAIR,
+                        _scaled_width(stroke.line_width),
+                        Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.FlatCap,
+                    )
+                    painter.setPen(pen)
+                    painter.drawLine(
+                        QPointF(stroke.start_point), QPointF(stroke.end_point)
+                    )
+                elif isinstance(stroke, FullscreenCrosshairStroke):
+                    bounds: QRectF = (
+                        QRectF(stroke.screen_bounds)
+                        if stroke.screen_bounds is not None
+                        else QRectF(0.0, 0.0, canvas_w, canvas_h)
+                    )
+                    painter.save()
+                    try:
+                        painter.setClipRect(bounds, Qt.ClipOperation.IntersectClip)
+                        pen = QPen(
+                            _COLOR_CROSSHAIR,
+                            _scaled_width(stroke.line_width),
+                            Qt.PenStyle.DashLine,
+                        )
+                        painter.setPen(pen)
+                        cx: float = float(stroke.center_point.x())
+                        cy: float = float(stroke.center_point.y())
+                        painter.drawLine(
+                            QPointF(bounds.left(), cy),
+                            QPointF(bounds.left() + bounds.width(), cy),
+                        )
+                        painter.drawLine(
+                            QPointF(cx, bounds.top()),
+                            QPointF(cx, bounds.top() + bounds.height()),
+                        )
+                    finally:
+                        painter.restore()
+        finally:
+            painter.restore()
     finally:
         painter.end()
 

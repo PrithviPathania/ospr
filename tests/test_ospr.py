@@ -3829,6 +3829,15 @@ class TestPresetsAndSlotsIntegration(OsprTestCase):
         self.assertIn("Import failed", panel.feedback_label.text())
         self.assertEqual(len(app.history.strokes), 1)
 
+        # Preset labels force PlainText so imported HTML names never render rich text
+        self.assertEqual(
+            panel.slot_cards[1].name_label.textFormat(), Qt.TextFormat.PlainText
+        )
+        self.assertEqual(
+            panel.dimension_warning_label.textFormat(), Qt.TextFormat.PlainText
+        )
+        self.assertEqual(panel.feedback_label.textFormat(), Qt.TextFormat.PlainText)
+
 
 if __name__ == "__main__":
     unittest.main()

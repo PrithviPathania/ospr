@@ -289,6 +289,8 @@ def serialize_stroke(stroke: Stroke) -> dict[str, Any]:
             "screen_bounds": _serialize_screen_bounds(stroke.screen_bounds),
         }
     if isinstance(stroke, CarvedStroke):
+        if stroke.fill_path.isEmpty():
+            raise PresetValidationError("CarvedStroke fill_path cannot be empty.")
         return {
             "type": "carved",
             "style_kind": stroke.style_kind.value,
@@ -436,6 +438,10 @@ def deserialize_stroke(raw: object, index: int) -> tuple[Stroke, int]:
         fill_path, element_count = _deserialize_painter_path_elements(
             raw_elements, f"{label}.elements"
         )
+        if fill_path.isEmpty():
+            raise PresetValidationError(
+                f"{label}.elements produces an empty CarvedStroke path."
+            )
         return (
             CarvedStroke(
                 fill_path=fill_path,

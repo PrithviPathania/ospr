@@ -3218,11 +3218,30 @@ class TestPresetsModelsAndStoreHeadless:
         with pytest.raises(PresetValidationError, match="5 MiB"):
             store.import_preset(big_file)
 
-        # Malformed JSON & NaN/Infinity constants
+        # Malformed JSON, deeply nested JSON & NaN/Infinity constants
         bad_json = tmp_path / "bad.ospr.json"
         bad_json.write_text('{"schema_version": 1, broken', encoding="utf-8")
         with pytest.raises(PresetValidationError):
             store.import_preset(bad_json)
+
+        deep_json = tmp_path / "deep.ospr.json"
+        deep_json.write_text(("[" * 5000) + ("]" * 5000), encoding="utf-8")
+        with pytest.raises(PresetValidationError):
+            store.import_preset(deep_json)
+
+        # Degenerate empty / MoveTo-only CarvedStroke rejected on deserialize
+        empty_carved = dict(
+            base,
+            strokes=[
+                {
+                    "type": "carved",
+                    "style_kind": "ruler",
+                    "elements": [["M", 10.0, 10.0]],
+                }
+            ],
+        )
+        with pytest.raises(PresetValidationError, match="empty"):
+            Preset.from_dict(empty_carved)
 
         nan_json = tmp_path / "nan.ospr.json"
         nan_json.write_text(json.dumps(base).replace("24.0", "NaN"), encoding="utf-8")
