@@ -210,18 +210,15 @@ class PresetManager(QObject):
         self,
         source_path: Path,
         *,
-        target_slot: int | None = None,
-        load_immediately: bool = True,
+        target_slot: int,
     ) -> Preset:
-        """Import and validate a ``.ospr.json`` file, optionally storing and loading it."""
+        """Import and validate a ``.ospr.json`` file directly into ``target_slot`` (1–10).
+
+        Stores the preset in the specified slot without auto-loading it onto the canvas.
+        """
+        validated_slot: int = validate_slot_index(target_slot)
         preset: Preset = self._store.import_preset(source_path)
-        stored_slot: int | None = None
-        if target_slot is not None:
-            stored_slot = validate_slot_index(target_slot)
-            preset = self.save_slot(stored_slot, preset)
-        if load_immediately:
-            self.preset_loaded.emit(preset, stored_slot)
-        return preset
+        return self.save_slot(validated_slot, preset)
 
 
 __all__: list[str] = [

@@ -3798,17 +3798,27 @@ class TestPresetsAndSlotsIntegration(OsprTestCase):
         panel.show()
         self.qt_app.processEvents()
 
-        # Export Current forces STANDBY even if Draw was active and appends .ospr.json
-        app.history.add_stroke(StraightLineStroke(QPoint(5, 5), QPoint(95, 5)))
+        # Header no longer has panel-wide Export Current or Import File buttons
+        self.assertFalse(hasattr(panel, "export_current_button"))
+        self.assertFalse(hasattr(panel, "import_file_button"))
+
+        # Save to Slot 1, then per-slot Export forces STANDBY even if Draw was active
+        # and appends .ospr.json
+        initial_stroke = StraightLineStroke(QPoint(5, 5), QPoint(95, 5))
+        app.history.add_stroke(initial_stroke)
+        panel.slot_cards[1].save_button.click()
+        self.qt_app.processEvents()
         toolbar.select_tool(ToolType.DRAW)
         self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
-        panel.export_current_button.click()
+        panel.slot_cards[1].export_button.click()
+        panel.show()
         self.qt_app.processEvents()
         self.assertEqual(standby_seen[-1], OverlayMode.STANDBY)
         saved_file = config_dir / "exported_scene.ospr.json"
         self.assertTrue(saved_file.is_file())
 
-        # Importing a preset from a different canvas size displays non-blocking warning
+        # Per-slot Import into empty Slot 3 forces STANDBY, updates Slot 3's card and
+        # thumbnail immediately, and does NOT auto-load onto the canvas
         diff_preset_path = config_dir / "different_res.ospr.json"
         diff_preset: Preset = build_preset_from_canvas(
             name="4K Guide",
@@ -3818,22 +3828,55 @@ class TestPresetsAndSlotsIntegration(OsprTestCase):
         )
         app.presets_manager.export_preset(diff_preset, diff_preset_path)
         chosen_import[0] = str(diff_preset_path)
+        empty_slot3_thumb = panel.slot_cards[3].thumbnail_label.pixmap().toImage()
+
         toolbar.select_tool(ToolType.RULER)
         self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
         self.assertFalse(panel.isVisible())  # auto-hidden on INTERACTIVE entry
-        panel.import_file_button.click()
+        panel.slot_cards[3].import_button.click()
         panel.show()
         self.qt_app.processEvents()
         self.assertEqual(standby_seen[-1], OverlayMode.STANDBY)
+        self.assertEqual(app.presets_manager.get_slot(3).name, "4K Guide")  # type: ignore[union-attr]
+        self.assertIn("1 stroke", panel.slot_cards[3].count_label.text())
+        self.assertTrue(panel.slot_cards[3].load_button.isEnabled())
+        self.assertNotEqual(
+            empty_slot3_thumb, panel.slot_cards[3].thumbnail_label.pixmap().toImage()
+        )
+        # Canvas strokes stay untouched (no auto-load) and mismatch banner stays hidden
+        self.assertEqual(app.history.strokes, (initial_stroke,))
+        self.assertFalse(panel.dimension_warning_label.isVisible())
+
+        # Clicking Load on Slot 3 applies the 4K preset and shows mismatch warning
+        panel.slot_cards[3].load_button.click()
+        self.qt_app.processEvents()
         self.assertTrue(panel.dimension_warning_label.isVisible())
         self.assertIn("3840×2160", panel.dimension_warning_label.text())
         self.assertIn("1280×720", panel.dimension_warning_label.text())
+        self.assertEqual(len(app.history.strokes), 1)
+        self.assertNotEqual(app.history.strokes, (initial_stroke,))
 
-        # Importing corrupt JSON fails gracefully with inline error
+        # Per-slot Import on occupied Slot 3 requires inline overwrite confirmation
+        chosen_import[0] = str(saved_file)
+        panel.slot_cards[3].import_button.click()
+        self.qt_app.processEvents()
+        self.assertTrue(panel.slot_cards[3].is_confirming_overwrite)
+        panel.slot_cards[3].confirm_no_button.click()
+        self.assertFalse(panel.slot_cards[3].is_confirming_overwrite)
+        self.assertEqual(app.presets_manager.get_slot(3).name, "4K Guide")  # type: ignore[union-attr]
+
+        panel.slot_cards[3].import_button.click()
+        panel.slot_cards[3].confirm_yes_button.click()
+        self.qt_app.processEvents()
+        self.assertFalse(panel.slot_cards[3].is_confirming_overwrite)
+        self.assertEqual(app.presets_manager.get_slot(3).name, "Slot 1")  # type: ignore[union-attr]
+
+        # Importing corrupt JSON into empty Slot 4 fails gracefully without updating slot
         chosen_import[0] = str(corrupt_path)
-        panel.import_file_button.click()
+        panel.slot_cards[4].import_button.click()
         self.qt_app.processEvents()
         self.assertIn("Import failed", panel.feedback_label.text())
+        self.assertIsNone(app.presets_manager.get_slot(4))
         self.assertEqual(len(app.history.strokes), 1)
 
         # Preset labels force PlainText so imported HTML names never render rich text

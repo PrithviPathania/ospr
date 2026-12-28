@@ -3193,13 +3193,16 @@ class TestPresetsModelsAndStoreHeadless:
         assert renamed.created_at == saved.created_at
         assert manager.get_slot(1) == renamed
 
-        # Export & import round-trip
+        # Export & per-slot import round-trip (does not emit preset_loaded)
+        loaded_events: list[tuple[object, object]] = []
+        manager.preset_loaded.connect(lambda p, s: loaded_events.append((p, s)))
         export_path = tmp_path / "exports" / "shared.ospr.json"
         manager.export_slot(1, export_path)
         assert export_path.is_file()
         imported = manager.import_file(export_path, target_slot=10)
         assert imported.name == "Renamed Loadout"
         assert (presets_dir / "slot_10.ospr.json").is_file()
+        assert loaded_events == []
 
         # Delete slot removes file cleanly
         assert manager.clear_slot(1) is True

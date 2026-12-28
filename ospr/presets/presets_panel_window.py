@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QKeyEvent, QPixmap
@@ -66,6 +67,7 @@ class _PresetSlotCard(QFrame):
         self._panel: PresetsPanelWindow = panel
         self._is_occupied: bool = False
         self._is_confirming_overwrite: bool = False
+        self._pending_overwrite_action: Literal["save", "import"] | None = None
         self._is_renaming: bool = False
 
         self.setObjectName("presetSlotCard")
@@ -84,6 +86,8 @@ class _PresetSlotCard(QFrame):
         self._badge_label: QLabel = QLabel(str(slot), self)
         self._badge_label.setObjectName("slotNumberBadge")
         self._badge_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._badge_label.setFixedHeight(22)
+        self._badge_label.setMinimumWidth(24)
 
         self._name_label: QLabel = QLabel(f"Slot {slot}", self)
         self._name_label.setObjectName("slotNameLabel")
@@ -148,7 +152,7 @@ class _PresetSlotCard(QFrame):
         self._rename_bar.setVisible(False)
         layout.addWidget(self._rename_bar)
 
-        # Inline overwrite confirmation bar (hidden until Save clicked on occupied slot)
+        # Inline overwrite confirmation bar (hidden until Save/Import on occupied slot)
         self._confirm_bar: QFrame = QFrame(self)
         self._confirm_bar.setObjectName("presetConfirmBar")
         confirm_layout: QHBoxLayout = QHBoxLayout(self._confirm_bar)
@@ -162,9 +166,7 @@ class _PresetSlotCard(QFrame):
         self._confirm_yes_button.setObjectName("dangerButton")
         self._confirm_yes_button.setAccessibleName(f"Confirm overwrite Slot {slot}")
         self._confirm_yes_button.setStyleSheet("padding: 2px 7px; font-size: 10px;")
-        self._confirm_yes_button.clicked.connect(
-            lambda: self._panel._save_to_slot(self._slot, confirmed=True)
-        )
+        self._confirm_yes_button.clicked.connect(self._on_confirm_overwrite_yes)
 
         self._confirm_no_button: QPushButton = QPushButton("No", self._confirm_bar)
         self._confirm_no_button.setObjectName("secondaryButton")
@@ -178,7 +180,7 @@ class _PresetSlotCard(QFrame):
         self._confirm_bar.setVisible(False)
         layout.addWidget(self._confirm_bar)
 
-        # Primary actions: Load & Save
+        # Row 1 — Primary actions: Load & Save
         primary_row: QHBoxLayout = QHBoxLayout()
         primary_row.setContentsMargins(0, 0, 0, 0)
         primary_row.setSpacing(4)
@@ -201,35 +203,54 @@ class _PresetSlotCard(QFrame):
         primary_row.addWidget(self._save_button, 1)
         layout.addLayout(primary_row)
 
-        # Secondary actions: Rename, Export, Clear
-        secondary_row: QHBoxLayout = QHBoxLayout()
-        secondary_row.setContentsMargins(0, 0, 0, 0)
-        secondary_row.setSpacing(4)
+        # Row 2 — Per-slot file I/O: Import & Export
+        file_row: QHBoxLayout = QHBoxLayout()
+        file_row.setContentsMargins(0, 0, 0, 0)
+        file_row.setSpacing(4)
 
-        self._rename_button: QPushButton = QPushButton("Rename", self)
-        self._rename_button.setObjectName("secondaryButton")
-        self._rename_button.setAccessibleName(f"Rename Slot {slot}")
-        self._rename_button.setStyleSheet("padding: 3px 5px; font-size: 10px;")
-        self._rename_button.clicked.connect(self.start_rename)
+        self._import_button: QPushButton = QPushButton("Import", self)
+        self._import_button.setObjectName("secondaryButton")
+        self._import_button.setAccessibleName(f"Import into Slot {slot}")
+        self._import_button.setToolTip(
+            f"Import a .ospr.json preset file into Slot {slot}"
+        )
+        self._import_button.setStyleSheet("padding: 3px 6px; font-size: 10px;")
+        self._import_button.clicked.connect(
+            lambda: self._panel._import_to_slot(self._slot, confirmed=False)
+        )
 
         self._export_button: QPushButton = QPushButton("Export", self)
         self._export_button.setObjectName("secondaryButton")
         self._export_button.setAccessibleName(f"Export Slot {slot}")
-        self._export_button.setStyleSheet("padding: 3px 5px; font-size: 10px;")
+        self._export_button.setStyleSheet("padding: 3px 6px; font-size: 10px;")
         self._export_button.clicked.connect(
             lambda: self._panel._export_slot(self._slot)
         )
 
+        file_row.addWidget(self._import_button, 1)
+        file_row.addWidget(self._export_button, 1)
+        layout.addLayout(file_row)
+
+        # Row 3 — Slot management: Rename & Clear
+        manage_row: QHBoxLayout = QHBoxLayout()
+        manage_row.setContentsMargins(0, 0, 0, 0)
+        manage_row.setSpacing(4)
+
+        self._rename_button: QPushButton = QPushButton("Rename", self)
+        self._rename_button.setObjectName("secondaryButton")
+        self._rename_button.setAccessibleName(f"Rename Slot {slot}")
+        self._rename_button.setStyleSheet("padding: 3px 6px; font-size: 10px;")
+        self._rename_button.clicked.connect(self.start_rename)
+
         self._clear_button: QPushButton = QPushButton("Clear", self)
         self._clear_button.setObjectName("dangerButton")
         self._clear_button.setAccessibleName(f"Clear Slot {slot}")
-        self._clear_button.setStyleSheet("padding: 3px 5px; font-size: 10px;")
+        self._clear_button.setStyleSheet("padding: 3px 6px; font-size: 10px;")
         self._clear_button.clicked.connect(lambda: self._panel._clear_slot(self._slot))
 
-        secondary_row.addWidget(self._rename_button, 1)
-        secondary_row.addWidget(self._export_button, 1)
-        secondary_row.addWidget(self._clear_button, 1)
-        layout.addLayout(secondary_row)
+        manage_row.addWidget(self._rename_button, 1)
+        manage_row.addWidget(self._clear_button, 1)
+        layout.addLayout(manage_row)
 
     @property
     def is_confirming_overwrite(self) -> bool:
@@ -262,6 +283,10 @@ class _PresetSlotCard(QFrame):
     @property
     def save_button(self) -> QPushButton:
         return self._save_button
+
+    @property
+    def import_button(self) -> QPushButton:
+        return self._import_button
 
     @property
     def rename_button(self) -> QPushButton:
@@ -299,10 +324,21 @@ class _PresetSlotCard(QFrame):
     def rename_ok_button(self) -> QPushButton:
         return self._rename_ok_button
 
-    def show_overwrite_confirmation(self) -> None:
+    def show_overwrite_confirmation(
+        self, action: Literal["save", "import"] = "save"
+    ) -> None:
         self.cancel_inline_states()
         self._is_confirming_overwrite = True
+        self._pending_overwrite_action = action
         self._confirm_bar.setVisible(True)
+
+    def _on_confirm_overwrite_yes(self) -> None:
+        action: Literal["save", "import"] | None = self._pending_overwrite_action
+        self.cancel_inline_states()
+        if action == "import":
+            self._panel._import_to_slot(self._slot, confirmed=True)
+        else:
+            self._panel._save_to_slot(self._slot, confirmed=True)
 
     def start_rename(self) -> None:
         if not self._is_occupied:
@@ -316,6 +352,7 @@ class _PresetSlotCard(QFrame):
 
     def cancel_inline_states(self) -> None:
         self._is_confirming_overwrite = False
+        self._pending_overwrite_action = None
         self._is_renaming = False
         self._confirm_bar.setVisible(False)
         self._rename_bar.setVisible(False)
@@ -401,18 +438,14 @@ class PresetsPanelWindow(QDialog):
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setModal(False)
-        self.setMinimumSize(1020, 560)
-        self.resize(1060, 620)
+        self.setMinimumSize(1020, 620)
+        self.resize(1060, 680)
 
         root_layout: QVBoxLayout = QVBoxLayout(self)
         root_layout.setContentsMargins(14, 12, 14, 12)
         root_layout.setSpacing(10)
 
         # Header
-        header_row: QHBoxLayout = QHBoxLayout()
-        header_row.setContentsMargins(0, 0, 0, 0)
-        header_row.setSpacing(10)
-
         title_col: QVBoxLayout = QVBoxLayout()
         title_col.setContentsMargins(0, 0, 0, 0)
         title_col.setSpacing(2)
@@ -428,21 +461,7 @@ class PresetsPanelWindow(QDialog):
         subtitle_label.setWordWrap(True)
         title_col.addWidget(title_label)
         title_col.addWidget(subtitle_label)
-
-        self._export_current_button: QPushButton = QPushButton("Export Current…", self)
-        self._export_current_button.setObjectName("secondaryButton")
-        self._export_current_button.setAccessibleName("Export Current Canvas")
-        self._export_current_button.clicked.connect(self._export_current)
-
-        self._import_file_button: QPushButton = QPushButton("Import File…", self)
-        self._import_file_button.setObjectName("primaryButton")
-        self._import_file_button.setAccessibleName("Import Preset File")
-        self._import_file_button.clicked.connect(self._import_file)
-
-        header_row.addLayout(title_col, 1)
-        header_row.addWidget(self._export_current_button)
-        header_row.addWidget(self._import_file_button)
-        root_layout.addLayout(header_row)
+        root_layout.addLayout(title_col)
 
         # Non-blocking dimension mismatch warning banner
         self._dimension_warning_label: QLabel = QLabel("", self)
@@ -522,14 +541,6 @@ class PresetsPanelWindow(QDialog):
     @property
     def feedback_label(self) -> QLabel:
         return self._feedback_label
-
-    @property
-    def export_current_button(self) -> QPushButton:
-        return self._export_current_button
-
-    @property
-    def import_file_button(self) -> QPushButton:
-        return self._import_file_button
 
     @property
     def close_button(self) -> QPushButton:
@@ -661,14 +672,14 @@ class PresetsPanelWindow(QDialog):
         )
         return selected
 
-    def _prompt_open_path(self) -> str:
+    def _prompt_open_path(self, slot: int) -> str:
         if self._on_prepare_modal_dialog is not None:
             self._on_prepare_modal_dialog()
         if self._open_file_dialog is not None:
             return self._open_file_dialog(self)
         selected, _ = QFileDialog.getOpenFileName(
             self,
-            "Import OSPR Preset",
+            f"Import OSPR Preset into Slot {slot}",
             "",
             _FILE_DIALOG_FILTER,
         )
@@ -689,35 +700,28 @@ class PresetsPanelWindow(QDialog):
             return
         self._show_feedback(f"Exported Slot {slot} to {target.name}.")
 
-    def _export_current(self) -> None:
-        preset: Preset | None = self._capture_current_preset("OSPR Preset")
-        if preset is None:
+    def _import_to_slot(self, slot: int, *, confirmed: bool) -> None:
+        card: _PresetSlotCard = self._slot_cards[slot]
+        existing: Preset | None = self._preset_manager.get_slot(slot)
+        if existing is not None and not confirmed:
+            card.show_overwrite_confirmation("import")
             return
-        chosen: str = self._prompt_save_path("ospr_preset")
-        if not chosen:
-            return
-        target: Path = ensure_preset_extension(Path(chosen))
-        try:
-            self._preset_manager.export_preset(preset, target)
-        except (OSError, PresetValidationError) as exc:
-            self._show_feedback(f"Export failed: {exc}", is_error=True)
-            return
-        self._show_feedback(f"Exported current canvas to {target.name}.")
 
-    def _import_file(self) -> None:
-        chosen: str = self._prompt_open_path()
+        chosen: str = self._prompt_open_path(slot)
         if not chosen:
+            card.cancel_inline_states()
             return
         try:
             preset: Preset = self._preset_manager.import_file(
                 Path(chosen),
-                load_immediately=True,
+                target_slot=slot,
             )
         except (OSError, PresetValidationError) as exc:
             self._show_feedback(f"Import failed: {exc}", is_error=True)
             return
+        card.cancel_inline_states()
         self._show_feedback(
-            f'Imported "{preset.name}" ({len(preset.strokes)} strokes).'
+            f'Imported "{preset.name}" into Slot {slot} ({len(preset.strokes)} strokes).'
         )
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
