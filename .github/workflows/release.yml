@@ -628,6 +628,12 @@ jobs:
 
           # Phase 1 fail-closed signing: abort the release job rather than
           # silently shipping unsigned binaries once OSPR_SIGNING_ENABLED=true.
+          PYTHON_BIN="$(command -v python3 || command -v python)"
+          if [[ -z "${PYTHON_BIN}" ]]; then
+            echo "::error::Python interpreter not found on runner." >&2
+            exit 1
+          fi
+
           if [[ "${TARGET_NAME}" == "windows-x86_64" ]]; then
             if [[ -z "${WIN_SIGN_CERT_B64}" || -z "${WIN_SIGN_CERT_PASSWORD}" ]]; then
               echo "::error::OSPR_SIGNING_ENABLED=true but Windows signing secrets are missing." >&2
@@ -635,7 +641,7 @@ jobs:
             fi
             PFX_PATH="${RUNNER_TEMP}/ospr-win-sign.pfx"
             trap 'rm -f "${PFX_PATH}"' EXIT
-            python -c 'import base64, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["WIN_SIGN_CERT_B64"]))' "${PFX_PATH}"
+            "${PYTHON_BIN}" -c 'import base64, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["WIN_SIGN_CERT_B64"]))' "${PFX_PATH}"
             SIGNTOOL="$(find "/c/Program Files (x86)/Windows Kits/10/bin" -name signtool.exe -path "*/x64/*" 2>/dev/null | sort -V | tail -n 1 || true)"
             if [[ -z "${SIGNTOOL}" || ! -x "${SIGNTOOL}" ]]; then
               echo "::error::signtool.exe not found on Windows runner." >&2
@@ -645,13 +651,17 @@ jobs:
             rm -rf "${UNZIP_DIR}"
             mkdir -p "${UNZIP_DIR}"
             ZIP_FILE="artifacts-out/ospr-${APP_VERSION}-windows-x86_64.zip"
-            python -m zipfile -e "${ZIP_FILE}" "${UNZIP_DIR}"
+            "${PYTHON_BIN}" -m zipfile -e "${ZIP_FILE}" "${UNZIP_DIR}"
             "${SIGNTOOL}" sign /f "${PFX_PATH}" /p "${WIN_SIGN_CERT_PASSWORD}" \
               /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 \
               "${UNZIP_DIR}/OSPR.exe"
             "${SIGNTOOL}" verify /pa /v "${UNZIP_DIR}/OSPR.exe"
-            rm -f "${ZIP_FILE}"
-            python -c 'import pathlib, sys, zipfile; stage = pathlib.Path(sys.argv[1]); zf = zipfile.ZipFile(sys.argv[2], "w", compression=zipfile.ZIP_DEFLATED); [zf.write(p, p.relative_to(stage).as_posix()) for p in sorted(stage.rglob("*")) if p.is_file()]; zf.close()' "${UNZIP_DIR}" "${ZIP_FILE}"
+            rm -f "${ZIP_FILE}" artifacts-out/*.exe
+            "${PYTHON_BIN}" -c 'import pathlib, sys, zipfile; stage = pathlib.Path(sys.argv[1]); zf = zipfile.ZipFile(sys.argv[2], "w", compression=zipfile.ZIP_DEFLATED); [zf.write(p, p.relative_to(stage).as_posix()) for p in sorted(stage.rglob("*")) if p.is_file()]; zf.close()' "${UNZIP_DIR}" "${ZIP_FILE}"
+            # Rebuild the Inno Setup installer from the signed OSPR.exe directory, then sign the installer.
+            UNZIP_DIR_WIN="$(cygpath -w "${UNZIP_DIR}")"
+            OUT_DIR_WIN="$(cygpath -w "$(pwd)/artifacts-out")"
+            iscc "/DMyAppVersion=${APP_VERSION}" "/DDistDir=${UNZIP_DIR_WIN}" "/DOutputDir=${OUT_DIR_WIN}" packaging/windows/ospr.iss
             for exe in artifacts-out/*.exe; do
               "${SIGNTOOL}" sign /f "${PFX_PATH}" /p "${WIN_SIGN_CERT_PASSWORD}" \
                 /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 "${exe}"
@@ -664,9 +674,9 @@ jobs:
             fi
             KEYCHAIN_PATH="${RUNNER_TEMP}/ospr-signing.keychain-db"
             P12_PATH="${RUNNER_TEMP}/ospr-apple.p12"
-            KEYCHAIN_PW="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+            KEYCHAIN_PW="$("${PYTHON_BIN}" -c 'import secrets; print(secrets.token_hex(16))')"
             trap 'security delete-keychain "${KEYCHAIN_PATH}" 2>/dev/null || true; rm -f "${P12_PATH}"' EXIT
-            python -c 'import base64, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["APPLE_CERT_B64"]))' "${P12_PATH}"
+            "${PYTHON_BIN}" -c 'import base64, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["APPLE_CERT_B64"]))' "${P12_PATH}"
             security create-keychain -p "${KEYCHAIN_PW}" "${KEYCHAIN_PATH}"
             security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
             security unlock-keychain -p "${KEYCHAIN_PW}" "${KEYCHAIN_PATH}"
@@ -704,7 +714,7 @@ jobs:
               --team-id "${APPLE_NOTARY_TEAM_ID}" \
               --password "${APPLE_NOTARY_APP_PASSWORD}" \
               --wait --output-format json | tee "${NOTARY_OUT}"
-            SUBMISSION_ID="$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "${NOTARY_OUT}")"
+            SUBMISSION_ID="$("${PYTHON_BIN}" -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "${NOTARY_OUT}")"
             xcrun notarytool log "${SUBMISSION_ID}" \
               --apple-id "${APPLE_NOTARY_APPLE_ID}" \
               --team-id "${APPLE_NOTARY_TEAM_ID}" \
@@ -714,7 +724,7 @@ jobs:
             xcrun stapler validate "${DMG_PATH}"
             xcrun stapler staple "${APP_BUNDLE}"
             ditto -c -k --sequesterRsrc --keepParent "${STAGE_DIR}/OSPR-${APP_VERSION}" "${ZIP_PATH}"
-            python -m zipfile -c "${RUNNER_TEMP}/build-logs-macos-sign.zip" "${RUNNER_TEMP}/sign-logs"
+            "${PYTHON_BIN}" -m zipfile -c "${RUNNER_TEMP}/build-logs-macos-sign.zip" "${RUNNER_TEMP}/sign-logs"
           elif [[ "${TARGET_NAME}" == "linux-x86_64" ]]; then
             if [[ -z "${GPG_PRIVATE_KEY}" ]]; then
               echo "::error::OSPR_SIGNING_ENABLED=true but OSPR_GPG_PRIVATE_KEY is missing." >&2
@@ -819,7 +829,7 @@ jobs:
           set -euo pipefail
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           export NOTES_FILE
-          python - <<'PY'
+          python3 - <<'PY'
           import os, pathlib, textwrap
 
           app_version = os.environ["APP_VERSION"]
