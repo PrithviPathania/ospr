@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import sys
 import tempfile
 import threading
 import unittest
@@ -3499,13 +3500,19 @@ class TestConfigurableKeybindsIntegration(OsprTestCase):
         self.qt_app.processEvents()
         self.assertIsNone(toolbar.active_tool)
 
-        # Chord binding Ctrl+Alt+D triggers Draw live
+        # Chord binding Ctrl+Alt+D triggers Draw live (on macOS, Qt maps physical
+        # Control to MetaModifier while Command maps to ControlModifier)
+        ctrl_mod = (
+            Qt.KeyboardModifier.MetaModifier
+            if sys.platform == "darwin"
+            else Qt.KeyboardModifier.ControlModifier
+        )
         draw_rec.click()
         draw_rec.keyPressEvent(
             QKeyEvent(
                 QEvent.Type.KeyPress,
                 Qt.Key.Key_D,
-                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier,
+                ctrl_mod | Qt.KeyboardModifier.AltModifier,
             )
         )
         self.qt_app.processEvents()
