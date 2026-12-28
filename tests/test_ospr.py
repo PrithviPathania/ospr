@@ -4103,6 +4103,36 @@ class TestVersionAndDiagnosticsIntegration(OsprTestCase):
         self.assertFalse(dialog.about_tab.diagnostics_logging_checkbox.isChecked())
         self.assertTrue(dialog.about_tab.diagnostics_cli_note_label.isVisible())
 
+    def test_corrupt_settings_json_warning_is_logged_at_startup(self) -> None:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        root = Path(temp_dir.name)
+        config_dir = root / "config" / "OSPR"
+        config_dir.mkdir(parents=True)
+        (config_dir / "settings.json").write_text("{corrupt json", encoding="utf-8")
+        log_dir = root / "logs" / "OSPR"
+
+        hotkey_listener = GlobalHotkeyListener(listener_factory=_FakeDaemonListener)
+        with patch(
+            "ospr.settings.store.get_user_config_dir",
+            return_value=config_dir,
+        ):
+            app = OsprApplication(
+                hotkey_listener=hotkey_listener,
+                log_dir=log_dir,
+                enable_file_logging=True,
+                install_diagnostic_hooks=False,
+            )
+            self.addCleanup(app.logging_controller.shutdown)
+            self.addCleanup(app.floating_toolbar_window.close)
+            self.addCleanup(app.screen_drawing_overlay_window.close)
+
+        app.logging_controller.flush()
+        log_file = log_dir / LOG_FILENAME
+        self.assertTrue(log_file.is_file())
+        content = log_file.read_text(encoding="utf-8")
+        self.assertIn("settings_load_failed", content)
+
 
 if __name__ == "__main__":
     unittest.main()

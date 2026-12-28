@@ -15,6 +15,7 @@ from ospr.diagnostics.logging_setup import (
     CRASH_LOG_FILENAME,
     LOG_BACKUP_COUNT,
     LOG_FILENAME,
+    MAX_LOG_FIELD_CHARS,
     MAX_LOG_FILE_BYTES,
     redact_text,
 )
@@ -24,6 +25,9 @@ if TYPE_CHECKING:
     from ospr.settings.models import AppSettings
 
 MAX_EXPORT_LOG_FILE_BYTES: int = MAX_LOG_FILE_BYTES * 2
+# Allow room for a full JSON Lines record containing both a 4,096-char msg and a
+# 4,096-char redacted traceback without truncating valid JSON during export.
+MAX_EXPORT_LOG_LINE_CHARS: int = (MAX_LOG_FIELD_CHARS * 3) + 1_024
 
 SUPPORT_BUNDLE_README: str = """OSPR Diagnostic Support Bundle
 ==============================
@@ -123,9 +127,9 @@ def build_system_info_text(
 
 
 def _read_and_redacted_log(path: Path) -> str | None:
-    """Read a regular log file safely and re-apply redaction to every line."""
+    """Read a non-symlink regular log file safely and re-apply redaction per line."""
     try:
-        st = path.stat()
+        st = path.lstat()
     except OSError:
         return None
     if not stat.S_ISREG(st.st_mode):
@@ -136,7 +140,10 @@ def _read_and_redacted_log(path: Path) -> str | None:
     except OSError:
         return None
     decoded: str = raw.decode("utf-8", errors="replace")
-    redacted_lines: list[str] = [redact_text(line) for line in decoded.splitlines()]
+    redacted_lines: list[str] = [
+        redact_text(line, max_chars=MAX_EXPORT_LOG_LINE_CHARS)
+        for line in decoded.splitlines()
+    ]
     return "\n".join(redacted_lines) + ("\n" if redacted_lines else "")
 
 

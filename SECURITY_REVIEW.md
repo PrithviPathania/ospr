@@ -24,7 +24,7 @@ A full source and Python AST audit was performed across all Python files in `osp
 
 | Target | Lines Scanned | High | Medium | Low | Resolution / Explanation |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| `bandit -c pyproject.toml -r ospr` | 16,900 | 0 | 0 | 0 | **Clean** — zero findings in application code (0 `#nosec` suppressions). |
+| `bandit -c pyproject.toml -r ospr` | 16,927 | 0 | 0 | 0 | **Clean** — zero findings in application code (0 `#nosec` suppressions). |
 | `bandit -r ospr tests` | 20,990+ | 0 | 0 | `B101` in `tests/` only | **Explained (no fix needed)** — all Low findings are `B101: assert_used` exclusively in `tests/`, which are standard `pytest` test assertions and never execute in production code. |
 
 ### pip-audit (`pip-audit 2.10.1`)

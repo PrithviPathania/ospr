@@ -183,6 +183,17 @@ class OsprApplication:
         self._qt_application.setApplicationVersion(__version__)
 
         self._build_info: BuildInfo = get_build_info()
+        # Initialize diagnostic logging before constructing a default SettingsManager
+        # so startup WARNING logs (e.g. corrupt settings.json) are captured to ospr.log.
+        self._logging_controller: DiagnosticLoggingController = (
+            setup_diagnostic_logging(
+                log_dir=log_dir,
+                enable_file_logging=enable_file_logging,
+                verbose=False,
+                debug_log_override=debug_log,
+                install_hooks=install_diagnostic_hooks,
+            )
+        )
         self._settings_manager: SettingsManager = (
             settings_manager if settings_manager is not None else SettingsManager()
         )
@@ -190,15 +201,8 @@ class OsprApplication:
         initial_settings: AppSettings = self._settings_manager.settings
         self._last_settings: AppSettings = initial_settings
 
-        self._logging_controller: DiagnosticLoggingController = (
-            setup_diagnostic_logging(
-                log_dir=log_dir,
-                enable_file_logging=enable_file_logging,
-                verbose=initial_settings.diagnostic_logging_enabled,
-                debug_log_override=debug_log,
-                install_hooks=install_diagnostic_hooks,
-            )
-        )
+        if initial_settings.diagnostic_logging_enabled:
+            self._logging_controller.set_verbose(True)
         log_event(
             _LOGGER,
             logging.INFO,

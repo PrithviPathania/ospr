@@ -184,7 +184,11 @@ if sys.platform == "darwin":
             "CFBundleDisplayName": "OSPR",
             "CFBundleIdentifier": "io.github.prithvipathania.ospr",
             "CFBundleShortVersionString": APP_VERSION,
-            "CFBundleVersion": BUILD_NUMBER if BUILD_NUMBER != "local" else APP_VERSION,
+            "CFBundleVersion": (
+                BUILD_NUMBER
+                if BUILD_NUMBER != "local"
+                else APP_VERSION.split("-", 1)[0]
+            ),
             "LSUIElement": False,
             "NSHighResolutionCapable": True,
             "NSAccessibilityUsageDescription": (

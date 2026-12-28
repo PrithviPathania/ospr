@@ -4134,6 +4134,82 @@ class TestDiagnosticLoggingAndExporter:
         info_text = build_system_info_text(AppSettings(), screens_info=())
         assert "presets" not in info_text.lower()
 
+        # Long valid JSON Lines record (>4096 chars combining msg + exc) stays valid JSON
+        long_record = json.dumps(
+            {
+                "ts": "2026-12-28T12:00:00.000Z",
+                "session": "abcd1234",
+                "level": "ERROR",
+                "logger": "ospr.test",
+                "event": "long_err",
+                "msg": "M" * 3500,
+                "exc": "E" * 3500,
+            }
+        )
+        assert len(long_record) > MAX_LOG_FIELD_CHARS
+        (log_dir / LOG_FILENAME).write_text(long_record + "\n", encoding="utf-8")
+        long_bundle = export_support_bundle(
+            tmp_path / "long-bundle.zip",
+            log_dir=log_dir,
+            settings=AppSettings(),
+            screens_info=(),
+        )
+        with zipfile.ZipFile(long_bundle, "r") as zf:
+            exported_lines = zf.read(LOG_FILENAME).decode("utf-8").splitlines()
+            assert len(exported_lines) == 1
+            parsed_exported = json.loads(exported_lines[0])
+            assert parsed_exported["event"] == "long_err"
+
+        # Symlinked log file is ignored by export_support_bundle and clear_logs
+        if sys.platform != "win32":
+            sym_dir = tmp_path / "sym_logs"
+            sym_dir.mkdir()
+            secret_target = tmp_path / "outside_secret.txt"
+            secret_target.write_text("TOP_SECRET_DATA", encoding="utf-8")
+            (sym_dir / LOG_FILENAME).symlink_to(secret_target)
+            unrelated_file = sym_dir / "notes.txt"
+            unrelated_file.write_text("keep-me", encoding="utf-8")
+
+            sym_bundle = export_support_bundle(
+                tmp_path / "sym-bundle.zip",
+                log_dir=sym_dir,
+                settings=AppSettings(),
+                screens_info=(),
+            )
+            with zipfile.ZipFile(sym_bundle, "r") as zf:
+                assert LOG_FILENAME not in zf.namelist()
+
+            sym_ctrl = setup_diagnostic_logging(
+                log_dir=sym_dir,
+                enable_file_logging=True,
+                verbose=False,
+                install_hooks=False,
+            )
+            try:
+                sym_ctrl.clear_logs()
+            finally:
+                sym_ctrl.shutdown()
+            assert secret_target.is_file()
+            assert unrelated_file.is_file()
+
+        # faulthandler.enable failure closes opened crash.log handle cleanly
+        fh_dir = tmp_path / "fh_fail_logs"
+        with patch(
+            "ospr.diagnostics.logging_setup.faulthandler.enable",
+            side_effect=RuntimeError("simulated faulthandler failure"),
+        ):
+            fh_ctrl = setup_diagnostic_logging(
+                log_dir=fh_dir,
+                enable_file_logging=True,
+                verbose=True,
+                install_hooks=False,
+            )
+            try:
+                assert fh_ctrl.is_faulthandler_active is False
+                assert fh_ctrl._crash_log_file is None
+            finally:
+                fh_ctrl.shutdown()
+
     def test_global_hotkey_key_handlers_invoke_zero_logging_calls(self) -> None:
         listener_file = (
             Path(__file__).resolve().parent.parent

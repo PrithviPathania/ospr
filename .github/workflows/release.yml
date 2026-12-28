@@ -502,14 +502,18 @@ jobs:
           APP_VERSION: ${{ needs.validate-release.outputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p dist/release dist/dmg-staging
+          mkdir -p dist/release dist/dmg-staging "dist/zip-staging/OSPR-${APP_VERSION}"
           cp -R dist/OSPR.app dist/dmg-staging/OSPR.app
           cp LICENSE dist/dmg-staging/LICENSE
           cp ospr/assets/legal/THIRD_PARTY_NOTICES.txt dist/dmg-staging/THIRD_PARTY_NOTICES.txt
           ln -s /Applications dist/dmg-staging/Applications
 
+          cp -R dist/OSPR.app "dist/zip-staging/OSPR-${APP_VERSION}/OSPR.app"
+          cp LICENSE "dist/zip-staging/OSPR-${APP_VERSION}/LICENSE"
+          cp ospr/assets/legal/THIRD_PARTY_NOTICES.txt "dist/zip-staging/OSPR-${APP_VERSION}/THIRD_PARTY_NOTICES.txt"
+
           ditto -c -k --sequesterRsrc --keepParent \
-            dist/OSPR.app \
+            "dist/zip-staging/OSPR-${APP_VERSION}" \
             "dist/release/ospr-${APP_VERSION}-macos-arm64.zip"
 
           hdiutil create \
@@ -597,10 +601,11 @@ jobs:
           name: release-artifacts-${{ matrix.target }}
           path: artifacts-in
 
-      - name: Verify Phase 0 / Phase 1 signing configuration (fail closed)
+      - name: Run Phase 0 pass-through or Phase 1 fail-closed signing & notarization
         shell: bash
         env:
           SIGNING_ENABLED: ${{ vars.OSPR_SIGNING_ENABLED }}
+          APP_VERSION: ${{ needs.validate-release.outputs.version }}
           TARGET_NAME: ${{ matrix.target }}
           WIN_SIGN_CERT_B64: ${{ secrets.OSPR_WIN_SIGN_CERT_B64 }}
           WIN_SIGN_CERT_PASSWORD: ${{ secrets.OSPR_WIN_SIGN_CERT_PASSWORD }}
@@ -613,7 +618,7 @@ jobs:
           GPG_PRIVATE_KEY: ${{ secrets.OSPR_GPG_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts-out
+          mkdir -p artifacts-out "${RUNNER_TEMP}/sign-logs"
           cp -R artifacts-in/* artifacts-out/
 
           if [[ "${SIGNING_ENABLED:-false}" != "true" ]]; then
@@ -621,27 +626,111 @@ jobs:
             exit 0
           fi
 
-          # Phase 1 fail-closed verification: never silently publish unsigned GA binaries
-          # once OSPR_SIGNING_ENABLED is enabled in the protected 'release' environment.
+          # Phase 1 fail-closed signing: abort the release job rather than
+          # silently shipping unsigned binaries once OSPR_SIGNING_ENABLED=true.
           if [[ "${TARGET_NAME}" == "windows-x86_64" ]]; then
             if [[ -z "${WIN_SIGN_CERT_B64}" || -z "${WIN_SIGN_CERT_PASSWORD}" ]]; then
               echo "::error::OSPR_SIGNING_ENABLED=true but Windows signing secrets are missing." >&2
               exit 1
             fi
-            echo "Windows signing secrets present; ready for signtool/SignPath signing."
+            PFX_PATH="${RUNNER_TEMP}/ospr-win-sign.pfx"
+            trap 'rm -f "${PFX_PATH}"' EXIT
+            python -c 'import base64, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["WIN_SIGN_CERT_B64"]))' "${PFX_PATH}"
+            SIGNTOOL="$(find "/c/Program Files (x86)/Windows Kits/10/bin" -name signtool.exe -path "*/x64/*" 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -z "${SIGNTOOL}" || ! -x "${SIGNTOOL}" ]]; then
+              echo "::error::signtool.exe not found on Windows runner." >&2
+              exit 1
+            fi
+            UNZIP_DIR="${RUNNER_TEMP}/win-sign-stage"
+            rm -rf "${UNZIP_DIR}"
+            mkdir -p "${UNZIP_DIR}"
+            ZIP_FILE="artifacts-out/ospr-${APP_VERSION}-windows-x86_64.zip"
+            python -m zipfile -e "${ZIP_FILE}" "${UNZIP_DIR}"
+            "${SIGNTOOL}" sign /f "${PFX_PATH}" /p "${WIN_SIGN_CERT_PASSWORD}" \
+              /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 \
+              "${UNZIP_DIR}/OSPR.exe"
+            "${SIGNTOOL}" verify /pa /v "${UNZIP_DIR}/OSPR.exe"
+            rm -f "${ZIP_FILE}"
+            python -c 'import pathlib, sys, zipfile; stage = pathlib.Path(sys.argv[1]); zf = zipfile.ZipFile(sys.argv[2], "w", compression=zipfile.ZIP_DEFLATED); [zf.write(p, p.relative_to(stage).as_posix()) for p in sorted(stage.rglob("*")) if p.is_file()]; zf.close()' "${UNZIP_DIR}" "${ZIP_FILE}"
+            for exe in artifacts-out/*.exe; do
+              "${SIGNTOOL}" sign /f "${PFX_PATH}" /p "${WIN_SIGN_CERT_PASSWORD}" \
+                /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 "${exe}"
+              "${SIGNTOOL}" verify /pa /v "${exe}"
+            done
           elif [[ "${TARGET_NAME}" == "macos-arm64" ]]; then
             if [[ -z "${APPLE_CERT_B64}" || -z "${APPLE_CERT_PASSWORD}" || -z "${APPLE_SIGN_IDENTITY}" || -z "${APPLE_NOTARY_APPLE_ID}" || -z "${APPLE_NOTARY_TEAM_ID}" || -z "${APPLE_NOTARY_APP_PASSWORD}" ]]; then
               echo "::error::OSPR_SIGNING_ENABLED=true but macOS signing/notarization secrets are missing." >&2
               exit 1
             fi
-            echo "macOS signing and notarization secrets present; ready for codesign + notarytool + stapler."
+            KEYCHAIN_PATH="${RUNNER_TEMP}/ospr-signing.keychain-db"
+            P12_PATH="${RUNNER_TEMP}/ospr-apple.p12"
+            KEYCHAIN_PW="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+            trap 'security delete-keychain "${KEYCHAIN_PATH}" 2>/dev/null || true; rm -f "${P12_PATH}"' EXIT
+            python -c 'import base64, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["APPLE_CERT_B64"]))' "${P12_PATH}"
+            security create-keychain -p "${KEYCHAIN_PW}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PW}" "${KEYCHAIN_PATH}"
+            security import "${P12_PATH}" -P "${APPLE_CERT_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+            security list-keychain -d user -s "${KEYCHAIN_PATH}"
+            security set-key-partition-list -S apple-tool:,apple: -k "${KEYCHAIN_PW}" "${KEYCHAIN_PATH}"
+
+            STAGE_DIR="${RUNNER_TEMP}/macos-sign-stage"
+            rm -rf "${STAGE_DIR}"
+            mkdir -p "${STAGE_DIR}"
+            ditto -x -k "artifacts-out/ospr-${APP_VERSION}-macos-arm64.zip" "${STAGE_DIR}"
+            APP_BUNDLE="${STAGE_DIR}/OSPR-${APP_VERSION}/OSPR.app"
+            codesign --deep --force --options runtime --timestamp \
+              --entitlements packaging/macos/entitlements.plist \
+              --sign "${APPLE_SIGN_IDENTITY}" "${APP_BUNDLE}"
+            codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+
+            DMG_STAGE="${RUNNER_TEMP}/macos-dmg-signed"
+            rm -rf "${DMG_STAGE}"
+            mkdir -p "${DMG_STAGE}"
+            cp -R "${APP_BUNDLE}" "${DMG_STAGE}/OSPR.app"
+            cp LICENSE "${DMG_STAGE}/LICENSE"
+            cp ospr/assets/legal/THIRD_PARTY_NOTICES.txt "${DMG_STAGE}/THIRD_PARTY_NOTICES.txt"
+            ln -s /Applications "${DMG_STAGE}/Applications"
+
+            DMG_PATH="artifacts-out/ospr-${APP_VERSION}-macos-arm64.dmg"
+            ZIP_PATH="artifacts-out/ospr-${APP_VERSION}-macos-arm64.zip"
+            rm -f "${DMG_PATH}" "${ZIP_PATH}"
+            hdiutil create -volname "OSPR ${APP_VERSION}" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${DMG_PATH}"
+            codesign --force --timestamp --sign "${APPLE_SIGN_IDENTITY}" "${DMG_PATH}"
+
+            NOTARY_OUT="${RUNNER_TEMP}/sign-logs/notarytool-submit.json"
+            xcrun notarytool submit "${DMG_PATH}" \
+              --apple-id "${APPLE_NOTARY_APPLE_ID}" \
+              --team-id "${APPLE_NOTARY_TEAM_ID}" \
+              --password "${APPLE_NOTARY_APP_PASSWORD}" \
+              --wait --output-format json | tee "${NOTARY_OUT}"
+            SUBMISSION_ID="$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "${NOTARY_OUT}")"
+            xcrun notarytool log "${SUBMISSION_ID}" \
+              --apple-id "${APPLE_NOTARY_APPLE_ID}" \
+              --team-id "${APPLE_NOTARY_TEAM_ID}" \
+              --password "${APPLE_NOTARY_APP_PASSWORD}" \
+              "${RUNNER_TEMP}/sign-logs/notarytool-log.json" || true
+            xcrun stapler staple "${DMG_PATH}"
+            xcrun stapler validate "${DMG_PATH}"
+            xcrun stapler staple "${APP_BUNDLE}"
+            ditto -c -k --sequesterRsrc --keepParent "${STAGE_DIR}/OSPR-${APP_VERSION}" "${ZIP_PATH}"
+            python -m zipfile -c "${RUNNER_TEMP}/build-logs-macos-sign.zip" "${RUNNER_TEMP}/sign-logs"
           elif [[ "${TARGET_NAME}" == "linux-x86_64" ]]; then
             if [[ -z "${GPG_PRIVATE_KEY}" ]]; then
               echo "::error::OSPR_SIGNING_ENABLED=true but OSPR_GPG_PRIVATE_KEY is missing." >&2
               exit 1
             fi
-            echo "Linux GPG signing secret present."
+            echo "Linux GPG key verified; detached signature SHA256SUMS.txt.asc will be created in publish-draft-release."
           fi
+
+      - name: Upload macOS notarization logs (workflow artifact only)
+        if: always() && matrix.target == 'macos-arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-logs-macos-sign
+          path: ${{ runner.temp }}/build-logs-macos-sign.zip
+          if-no-files-found: ignore
+          retention-days: ${{ needs.validate-release.outputs.log_retention_days }}
 
       - name: Upload finalized native artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -681,13 +770,35 @@ jobs:
           merge-multiple: true
           path: release-bundle
 
-      - name: Generate unified SHA256SUMS.txt
+      - name: Generate unified SHA256SUMS.txt (and Phase 1 detached GPG signature)
         shell: bash
+        env:
+          SIGNING_ENABLED: ${{ vars.OSPR_SIGNING_ENABLED }}
+          GPG_PRIVATE_KEY: ${{ secrets.OSPR_GPG_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          cd release-bundle
-          LC_ALL=C sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          (
+            cd release-bundle
+            LC_ALL=C sha256sum * > "${RUNNER_TEMP}/SHA256SUMS.txt"
+          )
+          mv "${RUNNER_TEMP}/SHA256SUMS.txt" release-bundle/SHA256SUMS.txt
+          cat release-bundle/SHA256SUMS.txt
+
+          if [[ "${SIGNING_ENABLED:-false}" == "true" ]]; then
+            if [[ -z "${GPG_PRIVATE_KEY}" ]]; then
+              echo "::error::OSPR_SIGNING_ENABLED=true but OSPR_GPG_PRIVATE_KEY is missing." >&2
+              exit 1
+            fi
+            GNUPGHOME="$(mktemp -d)"
+            export GNUPGHOME
+            chmod 700 "${GNUPGHOME}"
+            trap 'rm -rf "${GNUPGHOME}"' EXIT
+            printf '%s\n' "${GPG_PRIVATE_KEY}" | gpg --batch --import
+            gpg --batch --yes --armor --detach-sign \
+              --output release-bundle/SHA256SUMS.txt.asc \
+              release-bundle/SHA256SUMS.txt
+            gpg --verify release-bundle/SHA256SUMS.txt.asc release-bundle/SHA256SUMS.txt
+          fi
 
       - name: Attest SLSA build provenance for all release deliverables
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -707,30 +818,54 @@ jobs:
         run: |
           set -euo pipefail
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
-          SIGNING_NOTE="> **Signing Status (Phase 0):** Native binaries are currently **unsigned** (Windows SmartScreen and macOS Gatekeeper may show an unrecognized developer warning on first launch). Verify downloads with \`SHA256SUMS.txt\` and GitHub build provenance attestations before running."
-          if [[ "${SIGNING_ENABLED:-false}" == "true" ]]; then
-            SIGNING_NOTE="> **Signing Status (Phase 1):** Native deliverables are signed and verified alongside \`SHA256SUMS.txt\` and GitHub build provenance attestations."
-          fi
+          export NOTES_FILE
+          python - <<'PY'
+          import os, pathlib, textwrap
 
-          cat > "${NOTES_FILE}" <<EOF
-          ## OSPR ${APP_VERSION} (${BUILD_CHANNEL})
+          app_version = os.environ["APP_VERSION"]
+          channel = os.environ["BUILD_CHANNEL"]
+          tag_name = os.environ["TAG_NAME"]
+          repo_name = os.environ["REPO_NAME"]
+          signing_enabled = os.environ.get("SIGNING_ENABLED", "false") == "true"
 
-          ${SIGNING_NOTE}
+          if signing_enabled:
+              signing_note = (
+                  "> **Signing Status (Phase 1):** Native deliverables are signed and "
+                  "verified alongside `SHA256SUMS.txt`, `SHA256SUMS.txt.asc`, and "
+                  "GitHub build provenance attestations."
+              )
+          else:
+              signing_note = (
+                  "> **Signing Status (Phase 0):** Native binaries are currently "
+                  "**unsigned** (Windows SmartScreen and macOS Gatekeeper may show an "
+                  "unrecognized developer warning on first launch). Verify downloads "
+                  "with `SHA256SUMS.txt` and GitHub build provenance attestations "
+                  "before running."
+              )
 
-          ### Verification
-          Verify downloaded archives against \`SHA256SUMS.txt\`:
-          - **Linux / macOS:** \`sha256sum -c SHA256SUMS.txt\` (or \`shasum -a 256 -c SHA256SUMS.txt\`)
-          - **Windows (PowerShell):** \`Get-FileHash <downloaded-file> -Algorithm SHA256\`
-          - **SLSA Provenance:** \`gh attestation verify <downloaded-file> --repo ${REPO_NAME}\`
+          notes = textwrap.dedent(
+              f"""\
+              ## OSPR {app_version} ({channel})
 
-          ### Updates & User Data
-          OSPR is strictly offline with no auto-updater. To update, install the newer version over your existing installation — your local preferences (\`settings.json\`) and saved presets (\`presets/\`) are preserved automatically.
+              {signing_note}
 
-          ### GPLv3 Section 6 Source Code
-          OSPR is licensed under the GNU General Public License v3.0 (\`GPL-3.0-only\`). Complete machine-readable **Source Code** (including \`pyproject.toml\`, \`requirements.txt\`, \`packaging/\`, and \`scripts/\`) is available via:
-          - Tagged source archive: https://github.com/${REPO_NAME}/archive/refs/tags/${TAG_NAME}.tar.gz
-          - Python source distribution (\`sdist\`) attached below.
-          EOF
+              ### Verification
+              Verify downloaded archives against `SHA256SUMS.txt`:
+              - **Linux / macOS:** `sha256sum -c SHA256SUMS.txt` (or `shasum -a 256 -c SHA256SUMS.txt`)
+              - **Windows (PowerShell):** `Get-FileHash <downloaded-file> -Algorithm SHA256`
+              - **SLSA Provenance:** `gh attestation verify <downloaded-file> --repo {repo_name}`
+
+              ### Updates & User Data
+              OSPR is strictly offline with no auto-updater. To update, install the newer version over your existing installation — your local preferences (`settings.json`) and saved presets (`presets/`) are preserved automatically.
+
+              ### GPLv3 Section 6 Source Code
+              OSPR is licensed under the GNU General Public License v3.0 (`GPL-3.0-only`). Complete machine-readable **Source Code** (including `pyproject.toml`, `requirements.txt`, `packaging/`, and `scripts/`) is available via:
+              - Tagged source archive: https://github.com/{repo_name}/archive/refs/tags/{tag_name}.tar.gz
+              - Python source distribution (`sdist`) attached below.
+              """
+          )
+          pathlib.Path(os.environ["NOTES_FILE"]).write_text(notes, encoding="utf-8")
+          PY
 
           PRERELEASE_FLAG=()
           if [[ "${IS_PRERELEASE}" == "true" ]]; then
@@ -767,9 +902,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd preview-bundle
-          LC_ALL=C sha256sum * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          (
+            cd preview-bundle
+            LC_ALL=C sha256sum * > "${RUNNER_TEMP}/SHA256SUMS.txt"
+          )
+          mv "${RUNNER_TEMP}/SHA256SUMS.txt" preview-bundle/SHA256SUMS.txt
+          cat preview-bundle/SHA256SUMS.txt
 
       - name: Upload preview SHA256SUMS.txt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

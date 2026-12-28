@@ -38,7 +38,7 @@ from ospr.diagnostics.log_exporter import (
     export_support_bundle,
     suggest_support_bundle_filename,
 )
-from ospr.diagnostics.logging_setup import log_once
+from ospr.diagnostics.logging_setup import is_ospr_log_filename, log_once
 from ospr.settings.about_info import (
     APP_DESCRIPTION,
     APP_DISPLAY_TITLE,
@@ -856,8 +856,10 @@ class AboutTab(QWidget):
             except OSError:
                 entries = []
             for entry in entries:
+                if not is_ospr_log_filename(entry.name):
+                    continue
                 try:
-                    st = entry.stat()
+                    st = entry.lstat()
                     if stat.S_ISREG(st.st_mode):
                         entry.unlink()
                 except OSError:

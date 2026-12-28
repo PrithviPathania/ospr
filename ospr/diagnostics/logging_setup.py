@@ -393,13 +393,25 @@ def _ensure_secure_dir(path: Path) -> None:
             pass
 
 
+def is_ospr_log_filename(filename: str) -> bool:
+    """Return True iff ``filename`` matches OSPR's bounded log or crash filenames."""
+    return (
+        filename == LOG_FILENAME
+        or filename == CRASH_LOG_FILENAME
+        or filename.startswith(f"{LOG_FILENAME}.")
+    )
+
+
 def _open_secure_append(path: Path) -> TextIOWrapper:
-    """Open ``path`` for UTF-8 append, enforcing ``0o600`` mode on POSIX."""
+    """Open ``path`` for UTF-8 append, rejecting symlinks and enforcing ``0o600`` on POSIX."""
     _ensure_secure_dir(path.parent)
     if sys.platform != "win32":
+        open_flags: int = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):
+            open_flags |= os.O_NOFOLLOW
         fd: int = os.open(
             str(path),
-            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+            open_flags,
             0o600,
         )
         try:
@@ -407,6 +419,8 @@ def _open_secure_append(path: Path) -> TextIOWrapper:
         except OSError:
             pass
         return os.fdopen(fd, "a", encoding="utf-8")
+    if path.is_symlink():
+        raise OSError(f"Refusing to append to symlinked log file: {path.name}")
     return path.open("a", encoding="utf-8")
 
 
@@ -500,7 +514,7 @@ def cap_crash_log(
     """Truncate ``crash.log`` to the newest ``max_bytes`` if it exceeds the cap."""
     crash_path: Path = log_dir / CRASH_LOG_FILENAME
     try:
-        st = crash_path.stat()
+        st = crash_path.lstat()
     except OSError:
         return False
     if not stat.S_ISREG(st.st_mode) or st.st_size <= max_bytes:
@@ -551,7 +565,7 @@ def cleanup_old_logs(
         if not is_target:
             continue
         try:
-            st = entry.stat()
+            st = entry.lstat()
             if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff:
                 entry.unlink()
                 removed += 1
@@ -760,6 +774,7 @@ class DiagnosticLoggingController:
             return
         if self._log_dir is None:
             return
+        crash_handle: TextIOWrapper | None = None
         try:
             cap_crash_log(self._log_dir)
             crash_handle = _open_secure_append(self._log_dir / CRASH_LOG_FILENAME)
@@ -767,12 +782,12 @@ class DiagnosticLoggingController:
             self._crash_log_file = crash_handle
             self._faulthandler_active = True
         except (OSError, RuntimeError, ValueError):
-            if self._crash_log_file is not None:
+            if crash_handle is not None:
                 try:
-                    self._crash_log_file.close()
+                    crash_handle.close()
                 except OSError:
                     pass
-                self._crash_log_file = None
+            self._crash_log_file = None
             self._faulthandler_active = False
 
     def _disable_faulthandler(self) -> None:
@@ -938,8 +953,10 @@ class DiagnosticLoggingController:
             except OSError:
                 entries = []
             for entry in entries:
+                if not is_ospr_log_filename(entry.name):
+                    continue
                 try:
-                    st = entry.stat()
+                    st = entry.lstat()
                     if stat.S_ISREG(st.st_mode):
                         entry.unlink()
                         removed += 1
@@ -1044,6 +1061,7 @@ __all__: list[str] = [
     "cleanup_old_logs",
     "get_active_logging_controller",
     "get_user_log_dir",
+    "is_ospr_log_filename",
     "log_event",
     "log_once",
     "redact_text",
