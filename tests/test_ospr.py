@@ -1038,43 +1038,48 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
         self.assertIs(item5.widget(), toolbar.eraser_button)
         self.assertIs(item6.widget(), toolbar.section_eraser_button)
 
-        # Preserves toolbar dragging behavior (start away from right screen edge so
-        # mouseReleaseEvent clamping leaves interior drags undisturbed)
-        toolbar.move(QPoint(200, 120))
-        initial_pos = toolbar.pos()
-        press_global = QPointF(initial_pos.x() + 20, initial_pos.y() + 10)
-        move_global = QPointF(initial_pos.x() + 70, initial_pos.y() + 45)
-        toolbar.mousePressEvent(
-            QMouseEvent(
-                QEvent.Type.MouseButtonPress,
-                QPointF(20, 10),
-                press_global,
-                Qt.MouseButton.LeftButton,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
+        # Preserves toolbar dragging behavior on a standard 1080p screen so
+        # mouseReleaseEvent clamping leaves interior drags undisturbed across CI displays
+        with patch.object(
+            toolbar,
+            "_available_bounds_for_screen",
+            return_value=QRect(0, 0, 1920, 1080),
+        ):
+            toolbar.move(QPoint(200, 120))
+            initial_pos = toolbar.pos()
+            press_global = QPointF(initial_pos.x() + 20, initial_pos.y() + 10)
+            move_global = QPointF(initial_pos.x() + 70, initial_pos.y() + 45)
+            toolbar.mousePressEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(20, 10),
+                    press_global,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
             )
-        )
-        toolbar.mouseMoveEvent(
-            QMouseEvent(
-                QEvent.Type.MouseMove,
-                QPointF(70, 45),
-                move_global,
-                Qt.MouseButton.NoButton,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
+            toolbar.mouseMoveEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    QPointF(70, 45),
+                    move_global,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
             )
-        )
-        toolbar.mouseReleaseEvent(
-            QMouseEvent(
-                QEvent.Type.MouseButtonRelease,
-                QPointF(70, 45),
-                move_global,
-                Qt.MouseButton.LeftButton,
-                Qt.MouseButton.NoButton,
-                Qt.KeyboardModifier.NoModifier,
+            toolbar.mouseReleaseEvent(
+                QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    QPointF(70, 45),
+                    move_global,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
             )
-        )
-        self.assertEqual(toolbar.pos(), initial_pos + QPoint(50, 35))
+            self.assertEqual(toolbar.pos(), initial_pos + QPoint(50, 35))
 
 
 class TestToolbarDeselectionAndZOrder(OsprTestCase):
