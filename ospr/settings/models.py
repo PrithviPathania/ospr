@@ -10,6 +10,10 @@ from typing import Any
 SETTINGS_SCHEMA_VERSION: int = 1
 MAX_SETTINGS_FILE_BYTES: int = 256 * 1024  # 256 KiB strict UTF-8 JSON cap
 
+MIN_TOOLBAR_SCALE_PERCENT: int = 50
+MAX_TOOLBAR_SCALE_PERCENT: int = 250
+DEFAULT_TOOLBAR_SCALE_PERCENT: int = 100
+
 
 class ThemeMode(Enum):
     """Persisted UI chrome color theme (ADR 5 / ADR 7)."""
@@ -19,12 +23,13 @@ class ThemeMode(Enum):
 
 
 class ToolbarSize(Enum):
-    """Persisted floating toolbar scale preset (ADR 5 / ADR 8)."""
+    """Persisted floating toolbar scale preset or custom mode (ADR 5 / ADR 8)."""
 
     SMALL = "small"
     MEDIUM = "medium"
     LARGE = "large"
     EXTRA_LARGE = "extra_large"
+    CUSTOM = "custom"
 
 
 def _parse_schema_version(raw_value: Any) -> int:
@@ -58,6 +63,16 @@ def _parse_toolbar_size(raw_value: Any) -> ToolbarSize:
     return ToolbarSize.MEDIUM
 
 
+def _parse_custom_toolbar_scale_percent(raw_value: Any) -> int:
+    """Parse and clamp a raw JSON custom toolbar scale percentage into [50, 250]."""
+    if isinstance(raw_value, bool) or not isinstance(raw_value, int):
+        return DEFAULT_TOOLBAR_SCALE_PERCENT
+    return max(
+        MIN_TOOLBAR_SCALE_PERCENT,
+        min(MAX_TOOLBAR_SCALE_PERCENT, raw_value),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class AppSettings:
     """Immutable, validated application configuration persisted in ``settings.json``."""
@@ -65,6 +80,7 @@ class AppSettings:
     schema_version: int = SETTINGS_SCHEMA_VERSION
     theme: ThemeMode = ThemeMode.DARK
     toolbar_size: ToolbarSize = ToolbarSize.MEDIUM
+    custom_toolbar_scale_percent: int = DEFAULT_TOOLBAR_SCALE_PERCENT
 
     def __post_init__(self) -> None:
         """Validate field types and ranges on construction."""
@@ -78,6 +94,19 @@ class AppSettings:
             raise TypeError("theme must be a ThemeMode enum value.")
         if not isinstance(self.toolbar_size, ToolbarSize):
             raise TypeError("toolbar_size must be a ToolbarSize enum value.")
+        if isinstance(self.custom_toolbar_scale_percent, bool) or not isinstance(
+            self.custom_toolbar_scale_percent, int
+        ):
+            raise TypeError("custom_toolbar_scale_percent must be an integer.")
+        if not (
+            MIN_TOOLBAR_SCALE_PERCENT
+            <= self.custom_toolbar_scale_percent
+            <= MAX_TOOLBAR_SCALE_PERCENT
+        ):
+            raise ValueError(
+                "custom_toolbar_scale_percent must be between "
+                f"{MIN_TOOLBAR_SCALE_PERCENT} and {MAX_TOOLBAR_SCALE_PERCENT}."
+            )
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize settings into a JSON-compatible dictionary."""
@@ -85,6 +114,7 @@ class AppSettings:
             "schema_version": self.schema_version,
             "theme": self.theme.value,
             "toolbar_size": self.toolbar_size.value,
+            "custom_toolbar_scale_percent": self.custom_toolbar_scale_percent,
         }
 
     @classmethod
@@ -94,4 +124,7 @@ class AppSettings:
             schema_version=_parse_schema_version(data.get("schema_version")),
             theme=_parse_theme_mode(data.get("theme")),
             toolbar_size=_parse_toolbar_size(data.get("toolbar_size")),
+            custom_toolbar_scale_percent=_parse_custom_toolbar_scale_percent(
+                data.get("custom_toolbar_scale_percent")
+            ),
         )

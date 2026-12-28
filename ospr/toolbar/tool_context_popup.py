@@ -92,8 +92,13 @@ def _build_popup_stylesheet(
     muted_text_color: str = "#9ca3af",
     accent_color: str = "#a855f7",
     divider_color: str = "rgba(255, 255, 255, 28)",
+    slider_groove_color: str = "rgba(255, 255, 255, 35)",
+    slider_handle_bg: str = "#ffffff",
+    slider_handle_hover_bg: str = "#f5f3ff",
+    checkbox_border_color: str = "rgba(255, 255, 255, 90)",
+    checkbox_bg_color: str = "rgba(255, 255, 255, 16)",
 ) -> str:
-    """Build the QSS stylesheet for ``ToolContextPopup`` (ready for ADR 7 theme updates)."""
+    """Build the QSS stylesheet for ``ToolContextPopup`` (ADR 7 theme updates)."""
     return f"""
 QFrame#toolContextPopupContainer {{
     background-color: {bg_color};
@@ -123,7 +128,7 @@ QFrame#toolContextPopupDivider {{
 QSlider::groove:horizontal {{
     height: 6px;
     border-radius: 3px;
-    background: rgba(255, 255, 255, 35);
+    background: {slider_groove_color};
 }}
 QSlider::sub-page:horizontal {{
     height: 6px;
@@ -131,7 +136,7 @@ QSlider::sub-page:horizontal {{
     background: {accent_color};
 }}
 QSlider::handle:horizontal {{
-    background: #ffffff;
+    background: {slider_handle_bg};
     border: 2px solid {accent_color};
     width: 14px;
     height: 14px;
@@ -139,7 +144,7 @@ QSlider::handle:horizontal {{
     border-radius: 8px;
 }}
 QSlider::handle:horizontal:hover {{
-    background: #f5f3ff;
+    background: {slider_handle_hover_bg};
 }}
 QCheckBox {{
     color: {text_color};
@@ -152,8 +157,8 @@ QCheckBox::indicator {{
     width: 15px;
     height: 15px;
     border-radius: 4px;
-    border: 1px solid rgba(255, 255, 255, 90);
-    background-color: rgba(255, 255, 255, 16);
+    border: 1px solid {checkbox_border_color};
+    background-color: {checkbox_bg_color};
 }}
 QCheckBox::indicator:hover {{
     border-color: {accent_color};
@@ -392,6 +397,11 @@ class ToolContextPopup(QFrame):
         muted_text_color: str = "#9ca3af",
         accent_color: str = "#a855f7",
         divider_color: str = "rgba(255, 255, 255, 28)",
+        slider_groove_color: str = "rgba(255, 255, 255, 35)",
+        slider_handle_bg: str = "#ffffff",
+        slider_handle_hover_bg: str = "#f5f3ff",
+        checkbox_border_color: str = "rgba(255, 255, 255, 90)",
+        checkbox_bg_color: str = "rgba(255, 255, 255, 16)",
     ) -> None:
         """Apply chrome colors to the popup container (ADR 7 ThemePalette hook)."""
         self._container.setStyleSheet(
@@ -402,6 +412,11 @@ class ToolContextPopup(QFrame):
                 muted_text_color=muted_text_color,
                 accent_color=accent_color,
                 divider_color=divider_color,
+                slider_groove_color=slider_groove_color,
+                slider_handle_bg=slider_handle_bg,
+                slider_handle_hover_bg=slider_handle_hover_bg,
+                checkbox_border_color=checkbox_border_color,
+                checkbox_bg_color=checkbox_bg_color,
             )
         )
 
@@ -618,6 +633,11 @@ class SectionEraserPopup(QFrame):
         muted_text_color: str = "#9ca3af",
         accent_color: str = "#f59e0b",
         divider_color: str = "rgba(255, 255, 255, 28)",
+        slider_groove_color: str = "rgba(255, 255, 255, 35)",
+        slider_handle_bg: str = "#ffffff",
+        slider_handle_hover_bg: str = "#f5f3ff",
+        checkbox_border_color: str = "rgba(255, 255, 255, 90)",
+        checkbox_bg_color: str = "rgba(255, 255, 255, 16)",
     ) -> None:
         """Apply chrome colors to the popup container (ADR 7 ThemePalette hook)."""
         self._container.setStyleSheet(
@@ -628,6 +648,11 @@ class SectionEraserPopup(QFrame):
                 muted_text_color=muted_text_color,
                 accent_color=accent_color,
                 divider_color=divider_color,
+                slider_groove_color=slider_groove_color,
+                slider_handle_bg=slider_handle_bg,
+                slider_handle_hover_bg=slider_handle_hover_bg,
+                checkbox_border_color=checkbox_border_color,
+                checkbox_bg_color=checkbox_bg_color,
             )
         )
 

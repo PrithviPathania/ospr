@@ -10,8 +10,8 @@ This directory contains Architecture Decision Records proposing upcoming feature
 | [ADR 4](0004-partial-stroke-section-eraser.md) | Partial-stroke (section) radius eraser | Implemented |
 | [ADR 5](0005-settings-dialog-and-persistence.md) | Settings dialog and persistent configuration foundation | Implemented |
 | [ADR 6](0006-about-license-deployment-and-pipa.md) | About section with license, deployment requirements, and PIPA notice | Implemented |
-| [ADR 7](0007-dark-and-light-mode-toggle.md) | Dark and light mode theme toggle | Proposed |
-| [ADR 8](0008-configurable-toolbar-size.md) | Configurable toolbar size and responsive clamping | Proposed |
+| [ADR 7](0007-dark-and-light-mode-toggle.md) | Dark and light mode theme toggle | Implemented |
+| [ADR 8](0008-configurable-toolbar-size.md) | Configurable toolbar size and responsive clamping | Implemented |
 | [ADR 9](0009-version-and-build-display.md) | Application version and build information display | Proposed |
 | [ADR 10](0010-cd-and-deployment.md) | Continuous delivery, packaging, and deployment pipeline | Proposed |
 | [ADR 11](0011-build-and-diagnostic-logging.md) | Build-time and runtime diagnostic logging | Proposed |
