@@ -40,7 +40,7 @@ GPL_LEGAL_NOTICE: str = (
     "This is free software, and you are welcome to redistribute and/or modify it "
     "under the terms of the GNU General Public License v3.0.\n"
     f"Home Page: {HOME_PAGE_URL}\n"
-    f"Corresponding Source: {SOURCE_REPOSITORY_URL}"
+    f"Source Code: {SOURCE_REPOSITORY_URL}"
 )
 
 DEPLOYMENT_AND_PLATFORM_TEXT: str = f"""Runtime Prerequisites (Source / Package)
@@ -55,22 +55,22 @@ Platform Deployment Notes
 • Windows:
   - Uses native user32.dll (WS_EX_TRANSPARENT / WS_EX_LAYERED) click-through
     toggling without focus stealing or window flicker.
-  - UIPI caveat: global hotkeys (F1–F8) will not trigger while an elevated
+  - UIPI caveat: global hotkeys (defaults: F1–F8) will not trigger while an elevated
     (Run as Administrator) window has focus unless OSPR is launched with
     matching privileges.
 
 • macOS:
   - Requires Accessibility permission under System Settings -> Privacy &
     Security -> Accessibility for the terminal or Python binary running OSPR
-    so pynput global hotkeys (F1–F8) can be received. Toolbar buttons remain
-    usable without this permission.
-  - Both ⌘ + Scroll and physical Ctrl + Scroll scale crosshair line size.
+    so pynput global hotkeys (defaults: F1–F8) can be received. Toolbar buttons
+    remain usable without this permission.
+  - Both Cmd + Scroll and physical Ctrl + Scroll scale crosshair line size.
   - No Screen Recording permission is required (OSPR performs zero screen
     capture).
 
 • Linux (X11 vs. Wayland):
-  - Requires an X11 session for pynput global hotkeys (F1–F8) and reliable
-    frameless always-on-top overlay positioning.
+  - Requires an X11 session for pynput global hotkeys (defaults: F1–F8) and
+    reliable frameless always-on-top overlay positioning.
   - Wayland is not supported by pynput for system-wide keyboard hooks.
 
 Binary Redistribution Checklist (GPLv3 Section 6)
@@ -78,7 +78,7 @@ Binary Redistribution Checklist (GPLv3 Section 6)
 When redistributing OSPR in non-source or binary form (such as compiled
 executables, installers, or wheels), accompany the distribution with (or
 provide equivalent access to):
-1. The Corresponding Source ({SOURCE_REPOSITORY_URL})
+1. The Source Code ({SOURCE_REPOSITORY_URL})
 2. A verbatim copy of the GNU General Public License v3.0 (LICENSE)
 3. Third-party attribution notices (THIRD_PARTY_NOTICES.txt)
 """
@@ -166,7 +166,7 @@ _PRIVACY_AND_PIPA_TEMPLATE: str = """1. No Personal Information Collection or Ne
 OSPR is strictly offline. It collects no personal information, includes zero
 telemetry or analytics, performs no automatic update checks, and makes zero
 background network requests. Opening external links (such as the Home Page or
-Source Repository) occurs only when you explicitly click a link, handing the
+Source Code) occurs only when you explicitly click a link, handing the
 URL to your operating system's default browser.
 
 2. Operating System Input & Screen Scope
@@ -202,14 +202,14 @@ URL to your operating system's default browser.
     {config_display}
   This directory is created lazily only when a preference is explicitly saved.
   OSPR never writes to the Windows Registry (winreg) or QSettings.
-• Optional Canvas Preset Slots & Export/Import: When you explicitly save a
-  preset slot (Slots 1–10), OSPR writes bounded UTF-8 JSON files (5 MiB cap,
-  max 10,000 strokes / 100,000 points, written atomically with fixed filenames
-  slot_01.ospr.json–slot_10.ospr.json) inside:
+• Optional Canvas Preset Slots & Export/Import: When you explicitly save or
+  import into a preset slot (Slots 1–10), OSPR writes bounded UTF-8 JSON files
+  (5 MiB cap, max 10,000 strokes / 100,000 points, written atomically with
+  fixed filenames slot_01.ospr.json–slot_10.ospr.json) inside:
     {config_display}/presets
-  This subfolder is created lazily only on your first explicit save. Manual
-  .ospr.json export and import occur strictly at file paths you choose via
-  the file dialog.
+  This subfolder is created lazily only on your first explicit save or slot
+  import. Manual .ospr.json export and import occur strictly at file paths you
+  choose via the file dialog.
 • Volatile Session State: Unsaved canvas strokes and per-category marking
   visibility toggles exist strictly in volatile memory for the active session
   and are discarded when OSPR exits.

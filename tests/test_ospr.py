@@ -2778,11 +2778,13 @@ class TestSettingsDialogAndAboutIntegration(OsprTestCase):
         )
         self.assertGreater(non_transparent, 150)
 
-        # Verify Home Page and Corresponding Source links are visible, selectable,
+        # Verify Home Page and Source Code links are visible, selectable,
         # and only invoke QDesktopServices.openUrl on explicit user activation
         self.assertIn("Home Page", about_tab.home_page_label.text())
         self.assertIn(HOME_PAGE_URL, about_tab.home_page_label.text())
         self.assertFalse(about_tab.home_page_label.openExternalLinks())
+        self.assertIn("Source Code", about_tab.source_link_label.text())
+        self.assertNotIn("Corresponding Source", about_tab.source_link_label.text())
         self.assertIn(SOURCE_REPOSITORY_URL, about_tab.source_link_label.text())
 
         with patch.object(
@@ -2798,6 +2800,10 @@ class TestSettingsDialogAndAboutIntegration(OsprTestCase):
         # Verify all 4 About sub-tabs and their contents
         self.assertEqual(about_tab.sub_tabs.count(), 4)
         self.assertIn("ABSOLUTELY NO WARRANTY", about_tab.legal_notice_label.text())
+        self.assertIn("Sections 15–16", about_tab.legal_notice_label.text())
+        self.assertNotIn("§", about_tab.legal_notice_label.text())
+        self.assertIn("Source Code", about_tab.legal_notice_label.text())
+        self.assertNotIn("Corresponding Source", about_tab.legal_notice_label.text())
         self.assertIn(HOME_PAGE_URL, about_tab.legal_notice_label.text())
         self.assertIn(
             "GNU GENERAL PUBLIC LICENSE", about_tab.license_text_edit.toPlainText()

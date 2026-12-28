@@ -23,7 +23,7 @@ Notes:
   used by OSPR.
 - Qt and PySide6 are used in accordance with their open-source LGPLv3/GPLv3
   terms. When redistributing OSPR in binary/frozen form, preserve this notice
-  and comply with GPLv3 Section 6 Corresponding Source obligations.
+  and comply with GPLv3 Section 6 Source Code obligations.
 
 --------------------------------------------------------------------------------
 2. pynput (1.8.2)
@@ -35,8 +35,9 @@ License:  GNU Lesser General Public License v3.0 (LGPL-3.0)
 
 Notes:
 - Used exclusively by GlobalHotkeyListener to match the eight configured OSPR
-  global function keys (F1-F8) without storing, buffering, or logging any other
-  keystrokes.
+  global hotkeys (defaults: F1-F8; user-configurable in Settings -> Keybinds
+  across F1-F20 and validated non-Shift modifier chords) without storing,
+  buffering, or logging any other keystrokes.
 - Platform-specific transitive runtime dependencies installed alongside pynput
   on certain operating systems:
     * Linux (X11): python-xlib (GNU LGPLv2.1+) and evdev (Revised BSD License)

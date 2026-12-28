@@ -6,7 +6,14 @@ from importlib.resources import as_file, files
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFont,
+    QFontDatabase,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -144,7 +151,7 @@ class AboutTab(QWidget):
 
     @property
     def source_link_label(self) -> QLabel:
-        """Return the header QLabel displaying the Corresponding Source link."""
+        """Return the header QLabel displaying the Source Code link."""
         return self._source_link_label
 
     @property
@@ -201,9 +208,9 @@ class AboutTab(QWidget):
         )
 
     def _format_source_link_html(self) -> str:
-        """Return rich-text HTML for the Corresponding Source link."""
+        """Return rich-text HTML for the Source Code link."""
         return (
-            f'<b>Corresponding Source:</b> <a href="{SOURCE_REPOSITORY_URL}" '
+            f'<b>Source Code:</b> <a href="{SOURCE_REPOSITORY_URL}" '
             f'style="color: {self._link_color}; text-decoration: none;">'
             f"{SOURCE_REPOSITORY_URL}</a>"
         )
@@ -213,12 +220,12 @@ class AboutTab(QWidget):
         return (
             f"<b>{COPYRIGHT_NOTICE}</b><br>"
             f"Licensed under the <b>{LICENSE_NAME} ({LICENSE_SPDX_ID})</b>.<br>"
-            "This program comes with <b>ABSOLUTELY NO WARRANTY</b> (GPLv3 §§15–16). "
-            "This is free software, and you are welcome to redistribute and/or modify "
-            "it under the terms of the GNU General Public License v3.0.<br>"
+            "This program comes with <b>ABSOLUTELY NO WARRANTY</b> (GPLv3 Sections "
+            "15–16). This is free software, and you are welcome to redistribute and/or "
+            "modify it under the terms of the GNU General Public License v3.0.<br>"
             f'Home Page: <a href="{HOME_PAGE_URL}" style="color: {self._link_color};">'
-            f"{HOME_PAGE_URL}</a> &nbsp;·&nbsp; "
-            f'Corresponding Source: <a href="{SOURCE_REPOSITORY_URL}" '
+            f"{HOME_PAGE_URL}</a> &nbsp;|&nbsp; "
+            f'Source Code: <a href="{SOURCE_REPOSITORY_URL}" '
             f'style="color: {self._link_color};">{SOURCE_REPOSITORY_URL}</a>'
         )
 
@@ -265,8 +272,8 @@ class AboutTab(QWidget):
         viewer.setReadOnly(True)
         viewer.setPlainText(text)
         viewer.setAccessibleName(accessible_name)
-        mono_font: QFont = QFont("Monospace", 9)
-        mono_font.setStyleHint(QFont.StyleHint.TypeWriter)
+        mono_font: QFont = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        mono_font.setPointSize(9)
         viewer.setFont(mono_font)
         return viewer
 
@@ -352,7 +359,7 @@ class AboutTab(QWidget):
         self._source_link_label.setOpenExternalLinks(False)
         self._source_link_label.linkActivated.connect(self._open_external_url)
         self._source_link_label.setAccessibleName(
-            f"Corresponding Source {SOURCE_REPOSITORY_URL}"
+            f"Source Code {SOURCE_REPOSITORY_URL}"
         )
         info_layout.addWidget(self._source_link_label)
 

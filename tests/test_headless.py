@@ -2225,10 +2225,14 @@ class TestBundledLegalAssetsAndKeybindsInfo:
         assert "ABSOLUTELY NO WARRANTY" in GPL_LEGAL_NOTICE
         assert HOME_PAGE_URL in GPL_LEGAL_NOTICE
         assert SOURCE_REPOSITORY_URL in GPL_LEGAL_NOTICE
+        assert "Source Code" in GPL_LEGAL_NOTICE
+        assert "Corresponding Source" not in GPL_LEGAL_NOTICE
         assert "UIPI" in DEPLOYMENT_AND_PLATFORM_TEXT
         assert "Accessibility" in DEPLOYMENT_AND_PLATFORM_TEXT
         assert "Wayland" in DEPLOYMENT_AND_PLATFORM_TEXT
-        assert "Corresponding Source" in DEPLOYMENT_AND_PLATFORM_TEXT
+        assert "Source Code" in DEPLOYMENT_AND_PLATFORM_TEXT
+        assert "Corresponding Source" not in DEPLOYMENT_AND_PLATFORM_TEXT
+        assert "⌘" not in DEPLOYMENT_AND_PLATFORM_TEXT
 
         pipa_text = build_privacy_and_pipa_text(tmp_path)
         assert str(tmp_path) in pipa_text

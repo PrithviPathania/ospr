@@ -177,7 +177,7 @@ def build_keybind_groups(
                 shortcut="Ctrl + Scroll",
                 scope=f"Crosshair ({crosshair_key})",
                 action=(
-                    "Scale crosshair line size (1×–1800×, 2–3600 px; ⌘ or Ctrl + Scroll "
+                    "Scale crosshair line size (1×–1800×, 2–3600 px; Cmd or Ctrl + Scroll "
                     "on macOS; resets to 1× when leaving Crosshair)"
                 ),
             ),

@@ -226,12 +226,12 @@ Open **Settings → Keybinds** to customize any of OSPR's eight global hotkeys (
 
 Open **Settings → About** for a strictly offline native Qt summary (zero `QWebEngineView`, zero background network requests) featuring:
 
-- **Header & Project Links:** High-contrast 64×64 OSPR logo, running version badge, **Copy Build Info** button (non-identifying version/runtime/platform summary), **Home Page** ([https://ospr-web.vercel.app/](https://ospr-web.vercel.app/)), and **Corresponding Source** ([https://github.com/PrithviPathania/ospr](https://github.com/PrithviPathania/ospr)) rendered as selectable plain text and explicit user-click links.
-- **License & Third-Party Notices:** GPLv3 Appropriate Legal Notices (copyright, *ABSOLUTELY NO WARRANTY* per GPLv3 §§15–16, redistribution terms, Corresponding Source) above the full bundled verbatim `LICENSE.txt`, plus curated `THIRD_PARTY_NOTICES.txt` (`PySide6-Essentials`, `shiboken6`, `pynput`, and `six` MIT notice) loaded via `importlib.resources`.
-- **Deployment & Platform:** Runtime prerequisites, Windows UIPI, macOS Accessibility, Linux X11/Wayland notes, and the GPLv3 §6 binary redistribution checklist.
+- **Header & Project Links:** High-contrast 64×64 OSPR logo, running version badge, **Copy Build Info** button (non-identifying version/runtime/platform summary), **Home Page** ([https://ospr-web.vercel.app/](https://ospr-web.vercel.app/)), and **Source Code** ([https://github.com/PrithviPathania/ospr](https://github.com/PrithviPathania/ospr)) rendered as selectable plain text and explicit user-click links.
+- **License & Third-Party Notices:** GPLv3 Appropriate Legal Notices (copyright, *ABSOLUTELY NO WARRANTY* per GPLv3 Sections 15–16, redistribution terms, Source Code) above the full bundled verbatim `LICENSE.txt`, plus curated `THIRD_PARTY_NOTICES.txt` (`PySide6-Essentials`, `shiboken6`, `pynput`, and `six` MIT notice) loaded via `importlib.resources`.
+- **Deployment & Platform:** Runtime prerequisites, Windows UIPI, macOS Accessibility, Linux X11/Wayland notes, and the GPLv3 Section 6 binary redistribution checklist.
 - **Privacy & PIPA:** Displays the resolved local configuration directory with a **Copy Path** button, honest disclosure of OS input scope and local JSON persistence, full user deletion control, maintainer privacy contact, and a non-legal-advice disclaimer.
 
-![OSPR Settings About tab on the License sub-tab showing the high-contrast 64x64 logo, Home Page link, Corresponding Source link, GPLv3 Appropriate Legal Notices, and bundled LICENSE.txt](docs/images/guide/13-settings-about-license.png)
+![OSPR Settings About tab on the License sub-tab showing the high-contrast 64x64 logo, Home Page link, Source Code link, GPLv3 Appropriate Legal Notices, and bundled LICENSE.txt](docs/images/guide/13-settings-about-license.png)
 
 ![OSPR Settings About tab on the Privacy and PIPA sub-tab showing the local configuration folder, Copy Path button, and offline PIPA privacy disclosure](docs/images/guide/14-settings-about-privacy.png)
 
@@ -239,7 +239,7 @@ Open **Settings → About** for a strictly offline native Qt summary (zero `QWeb
 
 Switch between **Dark** (default) and **Light** UI chrome live from **Settings → General → Theme**. Colors are authored in a centralized WCAG-AA `ThemePalette` (`ospr/settings/theme.py`) and applied strictly to OSPR UI chrome—never globally via `QApplication.setStyleSheet()`—so annotation ink colors (`Draw`, `Straight Line`, `Ruler`, `Crosshair`), passive guides, eraser rings, and the overlay's `QColor(0, 0, 0, 1)` click-capture fill stay completely invariant.
 
-- **Original blue toolbar icons preserved:** All 13 toolbar and drag-handle SVGs (including `eye.svg`, `eyeClosed.svg`, `dotsDragHandle.svg`, and `settings.svg`) keep their original `#1E3A5F` blue artwork while button, handle, and separator backgrounds/borders switch between Dark and Light mode.
+- **Original blue toolbar icons preserved:** All 14 toolbar and drag-handle SVGs (including `eye.svg`, `eyeClosed.svg`, `dotsDragHandle.svg`, `presets.svg`, and `settings.svg`) keep their original `#1E3A5F` blue artwork while button, handle, and separator backgrounds/borders switch between Dark and Light mode.
 - **Frameless Light-mode visibility:** Light mode pairs a soft translucent slate-white surface with crisp dark-slate borders so the floating toolbar, right-click flyout popups, and Ruler/Crosshair HUD pills remain sharply visible even over pure-white windows.
 - **About tab contrast:** `OSPR LOGO.svg` re-tints from high-contrast `#93c5fd` in Dark mode to brand navy `#1b365d` in Light mode, and rich-text links shift to `#1d4ed8` in Light mode for WCAG AA readability.
 
