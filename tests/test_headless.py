@@ -17,17 +17,54 @@ from __future__ import annotations
 
 import ast
 import getpass
+import importlib
 import json
+import logging
 import math
+import os
+import plistlib
 import socket
+import stat
+import sys
+import tomllib
+import types
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from pynput import keyboard
-from PySide6.QtCore import QPoint, QRect, QSize, QStandardPaths, Qt
+from PySide6.QtCore import (
+    QPoint,
+    QProcessEnvironment,
+    QRect,
+    QSize,
+    QStandardPaths,
+    Qt,
+)
 from PySide6.QtGui import QPainterPath
 
+from ospr import __version__
+from ospr.app import main as ospr_main
+from ospr.app import parse_cli_args
+from ospr.diagnostics import (
+    CRASH_LOG_FILENAME,
+    LOG_FILENAME,
+    MAX_CRASH_LOG_BYTES,
+    MAX_LOG_FIELD_CHARS,
+    JsonLinesFormatter,
+    RedactingFilter,
+    build_system_info_text,
+    cap_crash_log,
+    cleanup_old_logs,
+    export_support_bundle,
+    get_user_log_dir,
+    log_event,
+    log_once,
+    redact_text,
+    reset_log_once_cache,
+    setup_diagnostic_logging,
+)
 from ospr.history import (
     AddStrokeCommand,
     ClearAllStrokesCommand,
@@ -108,6 +145,7 @@ from ospr.settings import (
     SettingsStore,
     ThemeMode,
     ToolbarSize,
+    build_deployment_and_platform_text,
     build_dialog_stylesheet,
     build_drag_handle_stylesheet,
     build_keybind_groups,
@@ -159,6 +197,14 @@ from ospr.tools.section_eraser_tool import (
     SectionEraserTool,
 )
 from ospr.tools.stroke_size_control import StrokeSizeController
+from ospr.version import (
+    DEFAULT_BUILD_CHANNEL,
+    DEFAULT_BUILD_DATE,
+    DEFAULT_BUILD_NUMBER,
+    DEFAULT_GIT_COMMIT,
+    BuildInfo,
+    get_build_info,
+)
 
 # ---------------------------------------------------------------------------
 # 1. Angle-Snapping Math
@@ -2014,6 +2060,7 @@ class TestSettingsModelsAndPersistence:
             "toolbar_size": "large",
             "custom_toolbar_scale_percent": 100,
             "keybinds": KeybindSettings().to_dict(),
+            "diagnostic_logging_enabled": False,
         }
         assert store.load() == custom
 
@@ -3375,3 +3422,761 @@ class TestPresetsModelsAndStoreHeadless:
                     assert node.id not in forbidden_names, (
                         f"Forbidden name {node.id} in {py_file.name}"
                     )
+
+
+# ---------------------------------------------------------------------------
+# 16. Version & Build Information Display (ADR 9)
+# ---------------------------------------------------------------------------
+
+
+class TestVersionAndBuildDisplay:
+    """Headless tests for ospr/version.py, scripts/generate_build_info.py, and CLI."""
+
+    def test_get_build_info_fallback_defaults_when_module_absent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "ospr._build_info", None)
+        monkeypatch.delattr(sys, "frozen", raising=False)
+
+        info = get_build_info()
+        assert info.version == __version__
+        assert info.git_commit == DEFAULT_GIT_COMMIT == "dev"
+        assert info.build_number == DEFAULT_BUILD_NUMBER == "local"
+        assert info.build_date == DEFAULT_BUILD_DATE == "source"
+        assert info.build_channel == DEFAULT_BUILD_CHANNEL == "dev"
+        assert info.distribution == "source/package"
+        assert info.short_label() == f"v{__version__} (dev)"
+
+        detailed = info.detailed_text()
+        assert f"OSPR {__version__}" in detailed
+        assert "commit: dev" in detailed
+        assert "channel: dev" in detailed
+        assert "mode: source/package" in detailed
+        assert "Runtime: Python " in detailed
+        assert "Platform: " in detailed
+
+        # Privacy check: never expose hostname or OS username
+        hostname = socket.gethostname()
+        username = getpass.getuser()
+        if hostname and len(hostname) > 3:
+            assert hostname not in detailed
+        if username and len(username) > 3:
+            assert username not in detailed
+
+    def test_get_build_info_reads_injected_stub_and_frozen_mode(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub = types.ModuleType("ospr._build_info")
+        stub.GIT_COMMIT = "a1b2c3d"  # type: ignore[attr-defined]
+        stub.BUILD_NUMBER = "42"  # type: ignore[attr-defined]
+        stub.BUILD_DATE = "2026-12-28T12:00:00Z"  # type: ignore[attr-defined]
+        stub.BUILD_CHANNEL = "release"  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "ospr._build_info", stub)
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+        info = get_build_info()
+        assert info.git_commit == "a1b2c3d"
+        assert info.build_number == "42"
+        assert info.build_date == "2026-12-28T12:00:00Z"
+        assert info.build_channel == "release"
+        assert info.distribution == "frozen"
+        assert info.short_label() == f"v{__version__} (build 42, a1b2c3d)"
+        assert "mode: frozen" in info.detailed_text()
+
+        # Invalid channel falls back to 'dev'
+        stub.BUILD_CHANNEL = "unknown-channel"  # type: ignore[attr-defined]
+        assert get_build_info().build_channel == "dev"
+
+    def test_short_label_formatting_across_channels(self) -> None:
+        base_kwargs = {
+            "build_date": "2026-12-28T00:00:00Z",
+            "distribution": "frozen",
+            "python_version": "3.12.0",
+            "pyside6_version": "6.12.0",
+            "qt_version": "6.12.0",
+            "pynput_version": "1.8.2",
+            "platform_summary": "Linux 6.8 (x86_64)",
+        }
+        nightly = BuildInfo(
+            version="0.2.0",
+            git_commit="abc1234",
+            build_number="99",
+            build_channel="nightly",
+            **base_kwargs,
+        )
+        assert nightly.short_label() == "v0.2.0 (nightly, build 99, abc1234)"
+
+        rc = BuildInfo(
+            version="0.2.0-rc.1",
+            git_commit="def5678",
+            build_number="100",
+            build_channel="rc",
+            **base_kwargs,
+        )
+        assert rc.short_label() == "v0.2.0-rc.1 (build 100, def5678)"
+
+        deployment_text = build_deployment_and_platform_text(nightly)
+        assert "Distribution Mode: frozen" in deployment_text
+        assert "Build Channel: nightly" in deployment_text
+        assert "abc1234" in deployment_text
+
+    def test_ospr_package_contains_zero_subprocess_or_shell_exec(self) -> None:
+        ospr_root = Path(__file__).resolve().parent.parent / "ospr"
+        forbidden_modules = {"subprocess"}
+        forbidden_os_attrs = {"system", "popen", "startfile"}
+
+        for py_file in ospr_root.rglob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        assert alias.name.split(".")[0] not in forbidden_modules, (
+                            f"Forbidden import {alias.name} in {py_file}"
+                        )
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    assert node.module.split(".")[0] not in forbidden_modules, (
+                        f"Forbidden import from {node.module} in {py_file}"
+                    )
+                elif isinstance(node, ast.Attribute):
+                    if (
+                        isinstance(node.value, ast.Name)
+                        and node.value.id == "os"
+                        and node.attr in forbidden_os_attrs
+                    ):
+                        raise AssertionError(f"Forbidden os.{node.attr} in {py_file}")
+
+    def test_generate_build_info_script_reproducibility_and_validation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        scripts_dir = Path(__file__).resolve().parent.parent / "scripts"
+        monkeypatch.syspath_prepend(str(scripts_dir))
+        gen = importlib.import_module("generate_build_info")
+
+        monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+        out_path = tmp_path / "_build_info.py"
+        rc = gen.main(
+            [
+                "--output",
+                str(out_path),
+                "--git-commit",
+                "1234abc",
+                "--build-number",
+                "77",
+                "--channel",
+                "release",
+                "--verify-tag",
+                f"v{__version__}",
+            ]
+        )
+        assert rc == 0
+        generated_src = out_path.read_text(encoding="utf-8")
+        assert 'GIT_COMMIT: str = "1234abc"' in generated_src
+        assert 'BUILD_NUMBER: str = "77"' in generated_src
+        assert 'BUILD_DATE: str = "2023-11-14T22:13:20Z"' in generated_src
+        assert 'BUILD_CHANNEL: str = "release"' in generated_src
+
+        # Generated module must contain strictly plain constant assignments & docstring
+        tree = ast.parse(generated_src)
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+                continue
+            assert isinstance(stmt, ast.AnnAssign), f"Unexpected AST stmt: {stmt}"
+            assert isinstance(stmt.value, ast.Constant)
+
+        # Mismatched tag fails non-zero
+        bad_rc = gen.main(
+            [
+                "--output",
+                str(tmp_path / "_bad.py"),
+                "--git-commit",
+                "1234abc",
+                "--build-number",
+                "1",
+                "--channel",
+                "release",
+                "--verify-tag",
+                "v9.9.9",
+            ]
+        )
+        assert bad_rc == 1
+
+        # Invalid channel raises ValueError in render helper
+        with pytest.raises(ValueError, match="Unsupported build channel"):
+            gen.render_build_info_source(
+                git_commit="dev",
+                build_number="local",
+                build_date="source",
+                build_channel="beta",
+            )
+
+    def test_cli_version_flags_and_none_stdout_safety(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        parsed, remaining = parse_cli_args(["--debug-log", "-platform", "offscreen"])
+        assert parsed.debug_log is True
+        assert parsed.version is False
+        assert remaining == ["-platform", "offscreen"]
+
+        # --version and -V exit 0 without instantiating OsprApplication
+        with patch("ospr.app.OsprApplication") as mock_app:
+            for flag in ("--version", "-V"):
+                with pytest.raises(SystemExit) as exc_info:
+                    ospr_main([flag])
+                assert exc_info.value.code == 0
+                captured = capsys.readouterr()
+                assert f"OSPR {__version__}" in captured.out
+            mock_app.assert_not_called()
+
+        # --version-output works cleanly even when sys.stdout is None (Windows console=False)
+        out_file = tmp_path / "version.txt"
+        monkeypatch.setattr(sys, "stdout", None)
+        with patch("ospr.app.OsprApplication") as mock_app:
+            with pytest.raises(SystemExit) as exc_info:
+                ospr_main(["--version-output", str(out_file)])
+            assert exc_info.value.code == 0
+            mock_app.assert_not_called()
+        written = out_file.read_text(encoding="utf-8")
+        assert f"OSPR {__version__}" in written
+        assert "Platform:" in written
+
+
+# ---------------------------------------------------------------------------
+# 17. Continuous Delivery, Packaging & Workflows (ADR 10)
+# ---------------------------------------------------------------------------
+
+
+class TestContinuousDeliveryAndPackaging:
+    """Structural verification of ADR 10 packaging configs, icons, and workflows."""
+
+    def test_pyproject_dynamic_versioning_and_hatch_artifacts(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        pyproject = tomllib.loads(
+            (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        project = pyproject["project"]
+        assert "version" not in project
+        assert "version" in project["dynamic"]
+        assert pyproject["tool"]["hatch"]["version"]["path"] == "ospr/__init__.py"
+        assert "ospr/_build_info.py" in pyproject["tool"]["hatch"]["build"]["artifacts"]
+
+        # Build deps stay strictly out of runtime dependencies
+        runtime_deps = " ".join(project["dependencies"])
+        assert "pyinstaller" not in runtime_deps.lower()
+        build_deps = " ".join(project["optional-dependencies"]["build"])
+        assert "pyinstaller" in build_deps.lower()
+
+        sdist_include = pyproject["tool"]["hatch"]["build"]["targets"]["sdist"][
+            "only-include"
+        ]
+        assert "ospr" in sdist_include
+        assert "packaging" in sdist_include
+        assert "scripts" in sdist_include
+        assert "tests" not in sdist_include
+
+        gitignore = (repo_root / ".gitignore").read_text(encoding="utf-8")
+        assert "ospr/_build_info.py" in gitignore
+
+    def test_packaging_spec_installers_entitlements_desktop_and_icons(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+
+        # PyInstaller spec
+        spec_text = (repo_root / "packaging" / "ospr.spec").read_text(encoding="utf-8")
+        assert "console=False" in spec_text
+        assert "uac_admin=False" in spec_text
+        assert "COLLECT(" in spec_text
+        assert "BUNDLE(" in spec_text
+        for required_token in (
+            "pynput.keyboard._win32",
+            "pynput.keyboard._darwin",
+            "pynput.keyboard._xorg",
+            "PySide6.QtSvg",
+            "ospr._build_info",
+            '"ospr/assets"',
+            "THIRD_PARTY_NOTICES.txt",
+            "PySide6.QtNetwork",
+            "PySide6.QtSql",
+            "PySide6.QtQml",
+            "PySide6.QtQuick",
+            "PySide6.QtMultimedia",
+            "PySide6.QtTest",
+            "PySide6.QtWebEngine",
+            "PySide6.QtPdf",
+            "PySide6.QtCharts",
+            "PySide6.QtDataVisualization",
+            "LSUIElement",
+            "NSAccessibilityUsageDescription",
+        ):
+            assert required_token in spec_text
+        assert "NSScreenCaptureUsageDescription" not in spec_text
+
+        # Windows Inno Setup installer
+        iss_text = (repo_root / "packaging" / "windows" / "ospr.iss").read_text(
+            encoding="utf-8"
+        )
+        assert "PrivilegesRequired=lowest" in iss_text
+        assert r"{localappdata}\Programs" in iss_text
+        assert r"{localappdata}\OSPR" in iss_text
+        assert "MB_DEFBUTTON2" in iss_text
+        assert "THIRD_PARTY_NOTICES.txt" in iss_text
+
+        # macOS entitlements plist
+        plist_bytes = (
+            repo_root / "packaging" / "macos" / "entitlements.plist"
+        ).read_bytes()
+        plist = plistlib.loads(plist_bytes)
+        assert plist["com.apple.security.cs.allow-unsigned-executable-memory"] is True
+        assert plist["com.apple.security.cs.disable-library-validation"] is True
+        assert "com.apple.security.app-sandbox" not in plist
+
+        # Linux desktop entry
+        desktop_text = (repo_root / "packaging" / "linux" / "ospr.desktop").read_text(
+            encoding="utf-8"
+        )
+        assert "[Desktop Entry]" in desktop_text
+        assert "Terminal=false" in desktop_text
+        assert "X11" in desktop_text
+
+        # Generated native icons
+        ico_bytes = (repo_root / "packaging" / "icons" / "ospr.ico").read_bytes()
+        icns_bytes = (repo_root / "packaging" / "icons" / "ospr.icns").read_bytes()
+        png_bytes = (repo_root / "packaging" / "icons" / "ospr-256.png").read_bytes()
+        assert ico_bytes[:4] == b"\x00\x00\x01\x00"
+        assert icns_bytes[:4] == b"icns"
+        assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+
+    def test_release_and_ci_workflows_valid_yaml_and_structure(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        release_path = repo_root / ".github" / "workflows" / "release.yml"
+        ci_path = repo_root / ".github" / "workflows" / "ci.yml"
+        release_text = release_path.read_text(encoding="utf-8")
+        ci_text = ci_path.read_text(encoding="utf-8")
+
+        yaml_mod = importlib.import_module("yaml")
+        release_doc = yaml_mod.safe_load(release_text)
+        ci_doc = yaml_mod.safe_load(ci_text)
+
+        assert isinstance(release_doc, dict)
+        assert isinstance(ci_doc, dict)
+        jobs = release_doc["jobs"]
+        for expected_job in (
+            "validate-release",
+            "test-headless",
+            "test-gui",
+            "build-python-dist",
+            "build-native",
+            "sign-release-artifacts",
+            "publish-draft-release",
+            "publish-preview-checksums",
+        ):
+            assert expected_job in jobs
+
+        assert jobs["sign-release-artifacts"]["environment"] == "release"
+        assert jobs["publish-draft-release"]["environment"] == "release"
+        assert "SHA256SUMS.txt" in release_text
+        assert "attest-build-provenance" in release_text
+        assert "build-logs-" in release_text
+        assert "--draft" in release_text
+        assert "OSPR_SIGNING_ENABLED" in release_text
+        assert "generate_build_info.py" in ci_text
+
+
+# ---------------------------------------------------------------------------
+# 18. Runtime Diagnostic Logging & Support Bundle Exporter (ADR 11)
+# ---------------------------------------------------------------------------
+
+
+class TestDiagnosticLoggingAndExporter:
+    """Headless tests for ADR 11 logging, redaction, rotation, retention & export."""
+
+    def test_app_settings_diagnostic_logging_flag_validation_and_persistence(
+        self, tmp_path: Path
+    ) -> None:
+        assert AppSettings().diagnostic_logging_enabled is False
+        with pytest.raises(TypeError, match="diagnostic_logging_enabled"):
+            AppSettings(diagnostic_logging_enabled="true")  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="diagnostic_logging_enabled"):
+            AppSettings(diagnostic_logging_enabled=1)  # type: ignore[arg-type]
+
+        store = SettingsStore(config_path=tmp_path / "settings.json")
+        enabled_settings = AppSettings(diagnostic_logging_enabled=True)
+        assert store.save(enabled_settings) is True
+        assert store.load() == enabled_settings
+
+        # Invalid type in JSON falls back cleanly to False
+        (tmp_path / "settings.json").write_text(
+            json.dumps({"diagnostic_logging_enabled": "yes"}),
+            encoding="utf-8",
+        )
+        assert store.load().diagnostic_logging_enabled is False
+
+    def test_get_user_log_dir_per_platform_without_creating_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Windows
+        monkeypatch.setattr(sys, "platform", "win32")
+        win_base = tmp_path / "LocalAppData" / "OSPR"
+        with patch.object(
+            QStandardPaths, "writableLocation", return_value=str(win_base)
+        ):
+            win_dir = get_user_log_dir()
+            assert win_dir == win_base / "logs"
+            assert not win_dir.exists()
+
+        # macOS
+        monkeypatch.setattr(sys, "platform", "darwin")
+        with patch.object(Path, "home", return_value=tmp_path / "mac_home"):
+            mac_dir = get_user_log_dir()
+            assert mac_dir == tmp_path / "mac_home" / "Library" / "Logs" / "OSPR"
+            assert not mac_dir.exists()
+
+        # Linux with absolute XDG_STATE_HOME
+        monkeypatch.setattr(sys, "platform", "linux")
+        xdg_dir = tmp_path / "xdg_state"
+        fake_env = QProcessEnvironment()
+        fake_env.insert("XDG_STATE_HOME", str(xdg_dir))
+        with patch.object(
+            QProcessEnvironment, "systemEnvironment", return_value=fake_env
+        ):
+            linux_dir = get_user_log_dir()
+            assert linux_dir == xdg_dir / "OSPR" / "logs"
+            assert not linux_dir.exists()
+
+        # Linux fallback when XDG_STATE_HOME is unset or relative
+        empty_env = QProcessEnvironment()
+        empty_env.insert("XDG_STATE_HOME", "relative/path")
+        with (
+            patch.object(
+                QProcessEnvironment, "systemEnvironment", return_value=empty_env
+            ),
+            patch.object(Path, "home", return_value=tmp_path / "linux_home"),
+        ):
+            fallback_dir = get_user_log_dir()
+            assert (
+                fallback_dir
+                == tmp_path / "linux_home" / ".local" / "state" / "OSPR" / "logs"
+            )
+            assert not fallback_dir.exists()
+
+    def test_delay_true_creates_zero_files_on_clean_warning_run(
+        self, tmp_path: Path
+    ) -> None:
+        log_dir = tmp_path / "lazy_logs"
+        controller = setup_diagnostic_logging(
+            log_dir=log_dir,
+            enable_file_logging=True,
+            verbose=False,
+            install_hooks=False,
+        )
+        try:
+            logger = logging.getLogger("ospr.test.lazy")
+            assert logging.getLogger("ospr").propagate is False
+            assert controller.is_faulthandler_active is False
+
+            log_event(logger, logging.INFO, "info_ignored", "Should not write")
+            log_event(logger, logging.DEBUG, "debug_ignored", "Should not write")
+            controller.flush()
+
+            assert not log_dir.exists()
+            assert not (log_dir / LOG_FILENAME).exists()
+            assert not (log_dir / CRASH_LOG_FILENAME).exists()
+
+            # Emitting a WARNING lazily creates the log dir & file
+            log_event(
+                logger,
+                logging.WARNING,
+                "warning_written",
+                "Recovered from error\nwith newline\r\nsequence",
+                fields={"reason": "disk_warn", "disallowed_secret": "drop-me"},
+            )
+            controller.flush()
+
+            log_file = log_dir / LOG_FILENAME
+            assert log_file.is_file()
+            assert not (log_dir / CRASH_LOG_FILENAME).exists()
+
+            if sys.platform != "win32":
+                assert stat.S_IMODE(log_dir.stat().st_mode) == 0o700
+                assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
+
+            lines = log_file.read_text(encoding="utf-8").splitlines()
+            assert len(lines) == 1
+            parsed = json.loads(lines[0])
+            assert parsed["session"] == controller.session_id
+            assert len(parsed["session"]) == 8
+            assert parsed["level"] == "WARNING"
+            assert parsed["logger"] == "ospr.test.lazy"
+            assert parsed["event"] == "warning_written"
+            assert "\n" in parsed["msg"]  # safely JSON-escaped inside single line
+            assert parsed["fields"] == {"reason": "disk_warn"}
+            assert "disallowed_secret" not in lines[0]
+        finally:
+            controller.shutdown()
+
+    def test_redacting_filter_masks_paths_pii_tokens_and_truncates(self) -> None:
+        raw = (
+            "home=/home/alice/docs/secret.txt "
+            r"win=C:\Users\BobSmith\Desktop\file.png "
+            "mac=/Users/CarolJones/Library/file "
+            "userseg=/var/tmp/alice/cache "
+            "mail=alice.dev@example.org "
+            "uri=https://admin:s3cr3tPass@internal.local/path "
+            "auth=Bearer eyJhbGciOiJIUzI1NiJ9.abcdef123456 "
+            "gh=ghp_1234567890abcdef1234567890abcdef1234"
+        )
+        redacted = redact_text(raw, home_dir="/home/alice", username="alice")
+        assert "/home/alice" not in redacted
+        assert "<HOME>" in redacted
+        assert "BobSmith" not in redacted
+        assert "CarolJones" not in redacted
+        assert "<USER_PATH>" in redacted
+        assert "/var/tmp/<USER>/cache" in redacted
+        assert "alice.dev@example.org" not in redacted
+        assert "<REDACTED_EMAIL>" in redacted
+        assert "s3cr3tPass" not in redacted
+        assert "https://<REDACTED>@internal.local/path" in redacted
+        assert "eyJhbGciOiJIUzI1NiJ9" not in redacted
+        assert "ghp_1234567890" not in redacted
+        assert "<REDACTED_TOKEN>" in redacted
+
+        # Truncation strictly caps length at MAX_LOG_FIELD_CHARS (4096)
+        huge = "A" * (MAX_LOG_FIELD_CHARS + 500)
+        truncated = redact_text(huge, home_dir="/home/alice", username="alice")
+        assert len(truncated) == MAX_LOG_FIELD_CHARS
+        assert truncated.endswith("...[truncated]")
+
+        # Filter strips unallowlisted extra keys and redacts tracebacks cleanly
+        flt = RedactingFilter(home_dir="/home/alice", username="alice")
+        formatter = JsonLinesFormatter(session_id="deadbeef")
+        try:
+            raise RuntimeError(
+                "Failed reading /home/alice/token=Bearer secret_token_12345"
+            )
+        except RuntimeError:
+            record = logging.LogRecord(
+                name="ospr.test",
+                level=logging.ERROR,
+                pathname="/home/alice/ospr/test.py",
+                lineno=10,
+                msg="Error for alice@example.com",
+                args=(),
+                exc_info=sys.exc_info(),
+            )
+            record.event = "test_error"
+            record.ospr_fields = {
+                "slot": 3,
+                "preset_name": "Secret Preset Name",
+                "cursor_x": 512,
+            }
+            record.rogue_extra = "must-be-stripped"
+
+        assert flt.filter(record) is True
+        line = formatter.format(record)
+        assert "\n" not in line
+        assert "\r" not in line
+        parsed = json.loads(line)
+        assert parsed["fields"] == {"slot": 3}
+        assert "Secret Preset Name" not in line
+        assert "must-be-stripped" not in line
+        assert "alice@example.com" not in line
+        assert "/home/alice" not in line
+        assert "secret_token_12345" not in line
+        assert "exc" in parsed
+
+    def test_rotation_retention_crash_log_cap_log_once_and_oserror_fallback(
+        self, tmp_path: Path
+    ) -> None:
+        log_dir = tmp_path / "rot_logs"
+        controller = setup_diagnostic_logging(
+            log_dir=log_dir,
+            enable_file_logging=True,
+            verbose=True,
+            install_hooks=False,
+            max_bytes=450,
+            backup_count=3,
+        )
+        try:
+            # Verbose mode activates faulthandler and creates crash.log
+            assert controller.is_faulthandler_active is True
+            assert (log_dir / CRASH_LOG_FILENAME).is_file()
+
+            logger = logging.getLogger("ospr.test.rotation")
+            for idx in range(25):
+                log_event(
+                    logger,
+                    logging.DEBUG,
+                    "rot_event",
+                    f"Diagnostic rotation payload entry #{idx:03d} " + ("x" * 60),
+                )
+            controller.flush()
+
+            log_files = sorted(p.name for p in log_dir.glob(f"{LOG_FILENAME}*"))
+            assert len(log_files) <= 4
+            assert LOG_FILENAME in log_files
+            assert f"{LOG_FILENAME}.1" in log_files
+
+            # log_once deduplicates per session
+            reset_log_once_cache()
+            assert log_once(logger, logging.WARNING, "dup-key", "First", event="once")
+            assert not log_once(
+                logger, logging.WARNING, "dup-key", "Second", event="once"
+            )
+
+            # Clear Logs removes all files and resets lazy handler without recreating files
+            removed = controller.clear_logs()
+            assert removed >= 2
+            assert list(log_dir.iterdir()) == []
+            assert controller.is_faulthandler_active is False
+        finally:
+            controller.shutdown()
+
+        # Retention cleanup deletes files older than 14 days and caps crash.log at 256 KiB
+        ret_dir = tmp_path / "retention_logs"
+        ret_dir.mkdir()
+        old_backup = ret_dir / f"{LOG_FILENAME}.2"
+        fresh_backup = ret_dir / f"{LOG_FILENAME}.1"
+        active_log = ret_dir / LOG_FILENAME
+        big_crash = ret_dir / CRASH_LOG_FILENAME
+
+        old_backup.write_text("old", encoding="utf-8")
+        fresh_backup.write_text("fresh", encoding="utf-8")
+        active_log.write_text("active", encoding="utf-8")
+        big_crash.write_bytes(b"Z" * (MAX_CRASH_LOG_BYTES + 10_000))
+
+        now_ts = 2_000_000_000.0
+        old_ts = now_ts - (15 * 86_400)
+        fresh_ts = now_ts - (2 * 86_400)
+        os.utime(old_backup, (old_ts, old_ts))
+        os.utime(fresh_backup, (fresh_ts, fresh_ts))
+        os.utime(active_log, (old_ts, old_ts))
+        os.utime(big_crash, (fresh_ts, fresh_ts))
+
+        deleted_count = cleanup_old_logs(ret_dir, now_timestamp=now_ts)
+        assert deleted_count == 1
+        assert not old_backup.exists()
+        assert fresh_backup.is_file()
+        assert active_log.is_file()
+        assert big_crash.stat().st_size == MAX_CRASH_LOG_BYTES
+
+        # cap_crash_log leaves compliant file unchanged
+        assert cap_crash_log(ret_dir) is False
+
+        # OSError resilience: blocked path (regular file used as log_dir) never crashes
+        blocked_file = tmp_path / "not_a_dir"
+        blocked_file.write_text("file", encoding="utf-8")
+        resilient = setup_diagnostic_logging(
+            log_dir=blocked_file,
+            enable_file_logging=True,
+            verbose=False,
+            install_hooks=False,
+        )
+        try:
+            log_event(
+                logging.getLogger("ospr.test.oserror"),
+                logging.WARNING,
+                "oserror_safe",
+                "Should not raise on unwritable log_dir",
+            )
+            resilient.flush()
+        finally:
+            resilient.shutdown()
+
+    def test_export_support_bundle_atomic_redacted_and_no_presets(
+        self, tmp_path: Path
+    ) -> None:
+        # Works cleanly even when log_dir does not exist yet (exports system-info + README)
+        missing_logs = tmp_path / "missing_logs"
+        bundle_empty = export_support_bundle(
+            tmp_path / "empty-bundle",
+            log_dir=missing_logs,
+            settings=AppSettings(theme=ThemeMode.LIGHT, toolbar_size=ToolbarSize.LARGE),
+            screens_info=((1920, 1080, 1.0),),
+        )
+        assert bundle_empty.suffix == ".zip"
+        assert list(tmp_path.glob("*.tmp")) == []
+        with zipfile.ZipFile(bundle_empty, "r") as zf:
+            names = set(zf.namelist())
+            assert names == {"system-info.txt", "README.txt"}
+            assert zf.getinfo("system-info.txt").compress_type == zipfile.ZIP_DEFLATED
+            sys_info = zf.read("system-info.txt").decode("utf-8")
+            assert f"OSPR {__version__}" in sys_info
+            assert "1920x1080" in sys_info
+            assert "theme: light" in sys_info
+            assert "diagnostic_logging_enabled: False" in sys_info
+
+        # Re-redacts raw log files during export
+        log_dir = tmp_path / "populated_logs"
+        log_dir.mkdir()
+        (log_dir / LOG_FILENAME).write_text(
+            "raw line with /Users/JaneDoe/file.txt and jane@example.com\n",
+            encoding="utf-8",
+        )
+        flushed: list[bool] = []
+        bundle_full = export_support_bundle(
+            tmp_path / "full-bundle.zip",
+            log_dir=log_dir,
+            settings=AppSettings(diagnostic_logging_enabled=True),
+            screens_info=((2560, 1440, 2.0),),
+            flush_callback=lambda: flushed.append(True),
+        )
+        assert flushed == [True]
+        with zipfile.ZipFile(bundle_full, "r") as zf:
+            assert LOG_FILENAME in zf.namelist()
+            exported_log = zf.read(LOG_FILENAME).decode("utf-8")
+            assert "JaneDoe" not in exported_log
+            assert "jane@example.com" not in exported_log
+            assert "<USER_PATH>" in exported_log
+            assert "<REDACTED_EMAIL>" in exported_log
+
+        # build_system_info_text contains zero preset/stroke data
+        info_text = build_system_info_text(AppSettings(), screens_info=())
+        assert "presets" not in info_text.lower()
+
+    def test_global_hotkey_key_handlers_invoke_zero_logging_calls(self) -> None:
+        listener_file = (
+            Path(__file__).resolve().parent.parent
+            / "ospr"
+            / "hotkeys"
+            / "global_hotkey_listener.py"
+        )
+        tree = ast.parse(listener_file.read_text(encoding="utf-8"))
+        checked_methods: set[str] = set()
+        forbidden_names = {
+            "logging",
+            "_LOGGER",
+            "logger",
+            "log_event",
+            "log_once",
+            "print",
+        }
+        forbidden_attrs = {
+            "debug",
+            "info",
+            "warning",
+            "error",
+            "critical",
+            "exception",
+            "log",
+        }
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in (
+                "_handle_key_press",
+                "_handle_key_release",
+            ):
+                checked_methods.add(node.name)
+                for inner in ast.walk(node):
+                    if isinstance(inner, ast.Name):
+                        assert inner.id not in forbidden_names, (
+                            f"Logging reference {inner.id!r} forbidden in {node.name}"
+                        )
+                    elif isinstance(inner, ast.Call) and isinstance(
+                        inner.func, ast.Attribute
+                    ):
+                        assert inner.func.attr not in forbidden_attrs, (
+                            f"Logging call .{inner.func.attr}() forbidden in {node.name}"
+                        )
+
+        assert checked_methods == {"_handle_key_press", "_handle_key_release"}

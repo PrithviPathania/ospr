@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import zipfile
 from importlib.resources import as_file, files
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,9 @@ from PySide6.QtGui import (
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QFrame, QWidget
 
+from ospr import __version__
 from ospr.app import OsprApplication
+from ospr.diagnostics import CRASH_LOG_FILENAME, LOG_FILENAME
 from ospr.history import (
     AddStrokeCommand,
     ClearAllStrokesCommand,
@@ -798,6 +801,8 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
         app = OsprApplication(
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
         overlay: ScreenDrawingOverlayWindow = app.screen_drawing_overlay_window
         toolbar: FloatingToolbarWindow = app.floating_toolbar_window
@@ -898,6 +903,8 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
         app = OsprApplication(
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
         overlay = app.screen_drawing_overlay_window
         toolbar = app.floating_toolbar_window
@@ -1130,6 +1137,8 @@ class TestToolbarDeselectionAndZOrder(OsprTestCase):
         app = OsprApplication(
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
         return app, fake_listeners
 
@@ -1444,6 +1453,8 @@ class TestCrosshairOpacityPopupAndLiveOpacity(OsprTestCase):
         return OsprApplication(
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
 
     def test_right_click_opens_left_anchored_popup_without_toggling_tool(self) -> None:
@@ -1584,6 +1595,8 @@ class TestMarkingVisibilityTogglesAndHotkeys(OsprTestCase):
         app = OsprApplication(
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
         return app, fake_listeners
 
@@ -1916,6 +1929,8 @@ class TestSectionEraserIntegration(OsprTestCase):
         return OsprApplication(
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
 
     def test_slider_popup_wheel_and_alt_right_drag_stay_in_sync(self) -> None:
@@ -2165,6 +2180,8 @@ class TestPenAndRulerSizingIntegration(OsprTestCase):
         return OsprApplication(
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
 
     def test_pen_and_ruler_sliders_wheel_alt_right_drag_and_history_safety(
@@ -2575,7 +2592,10 @@ class TestSettingsDialogAndAboutIntegration(OsprTestCase):
         app = OsprApplication(
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
+        self.addCleanup(app.logging_controller.shutdown)
         self.addCleanup(app._close_settings_dialog)
         self.addCleanup(app.floating_toolbar_window.close)
         self.addCleanup(app.screen_drawing_overlay_window.close)
@@ -2797,8 +2817,8 @@ class TestSettingsDialogAndAboutIntegration(OsprTestCase):
             about_tab.home_page_label.linkActivated.emit("https://example.invalid/")
             mock_open_url.assert_not_called()
 
-        # Verify all 4 About sub-tabs and their contents
-        self.assertEqual(about_tab.sub_tabs.count(), 4)
+        # Verify all 5 About sub-tabs (License, Third-Party, Deployment, Privacy, Diagnostics)
+        self.assertEqual(about_tab.sub_tabs.count(), 5)
         self.assertIn("ABSOLUTELY NO WARRANTY", about_tab.legal_notice_label.text())
         self.assertIn("Sections 15–16", about_tab.legal_notice_label.text())
         self.assertNotIn("§", about_tab.legal_notice_label.text())
@@ -2906,7 +2926,10 @@ class TestThemeAndToolbarSizeIntegration(OsprTestCase):
         app = OsprApplication(
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
+        self.addCleanup(app.logging_controller.shutdown)
         self.addCleanup(app._close_settings_dialog)
         self.addCleanup(app.floating_toolbar_window.close)
         self.addCleanup(app.screen_drawing_overlay_window.close)
@@ -3386,7 +3409,10 @@ class TestConfigurableKeybindsIntegration(OsprTestCase):
         app = OsprApplication(
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
+        self.addCleanup(app.logging_controller.shutdown)
         self.addCleanup(app._close_presets_panel)
         self.addCleanup(app._close_settings_dialog)
         self.addCleanup(app.floating_toolbar_window.close)
@@ -3597,7 +3623,10 @@ class TestPresetsAndSlotsIntegration(OsprTestCase):
             hotkey_listener=hotkey_listener,
             settings_manager=settings_manager,
             presets_manager=presets_manager,
+            enable_file_logging=False,
+            install_diagnostic_hooks=False,
         )
+        self.addCleanup(app.logging_controller.shutdown)
         recorded_modes: list[OverlayMode] = []
         app.screen_drawing_overlay_window.mode_changed.connect(recorded_modes.append)
         self.addCleanup(app._close_presets_panel)
@@ -3893,6 +3922,186 @@ class TestPresetsAndSlotsIntegration(OsprTestCase):
             panel.dimension_warning_label.textFormat(), Qt.TextFormat.PlainText
         )
         self.assertEqual(panel.feedback_label.textFormat(), Qt.TextFormat.PlainText)
+
+
+class TestVersionAndDiagnosticsIntegration(OsprTestCase):
+    """GUI integration tests for ADRs 9 & 11 (version display & Diagnostics UI)."""
+
+    def _create_app(
+        self,
+        *,
+        debug_log: bool = False,
+    ) -> tuple[OsprApplication, Path, Path]:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        root = Path(temp_dir.name)
+        config_dir = root / "config" / "OSPR"
+        log_dir = root / "logs" / "OSPR"
+        settings_manager = SettingsManager(
+            store=SettingsStore(config_path=config_dir / "settings.json")
+        )
+        hotkey_listener = GlobalHotkeyListener(listener_factory=_FakeDaemonListener)
+        app = OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+            log_dir=log_dir,
+            enable_file_logging=True,
+            debug_log=debug_log,
+            install_diagnostic_hooks=False,
+        )
+        self.addCleanup(app.logging_controller.shutdown)
+        self.addCleanup(app._close_settings_dialog)
+        self.addCleanup(app.floating_toolbar_window.close)
+        self.addCleanup(app.screen_drawing_overlay_window.close)
+        return app, config_dir, log_dir
+
+    def test_application_version_footer_about_header_and_deployment_metadata(
+        self,
+    ) -> None:
+        app, _, log_dir = self._create_app()
+        self.assertEqual(self.qt_app.applicationVersion(), __version__)
+
+        dialog = app.open_settings_dialog()
+        self.qt_app.processEvents()
+
+        # Footer and About header display BuildInfo.short_label() and detailed summary
+        expected_short = app.build_info.short_label()
+        self.assertEqual(dialog.version_footer_label.text(), f"OSPR {expected_short}")
+        about_tab = dialog.about_tab
+        self.assertEqual(about_tab.version_pill_label.text(), expected_short)
+        self.assertIn("Build:", about_tab.build_info_label.text())
+        self.assertIn("Runtime:", about_tab.build_info_label.text())
+        self.assertIn("Platform:", about_tab.build_info_label.text())
+
+        # Copy Build Info copies exact BuildInfo.detailed_text() with Copied feedback
+        clipboard = QApplication.clipboard()
+        assert clipboard is not None
+        about_tab.copy_build_info_button.click()
+        self.assertEqual(clipboard.text(), app.build_info.detailed_text())
+        self.assertEqual(about_tab.copy_build_info_button.text(), "Copied")
+
+        # Deployment & Platform shows distribution mode and build channel
+        deploy_text = about_tab.deployment_text_edit.toPlainText()
+        self.assertIn(f"Distribution Mode: {app.build_info.distribution}", deploy_text)
+        self.assertIn(f"Build Channel: {app.build_info.build_channel}", deploy_text)
+
+        # Privacy & PIPA discloses local diagnostic log folder
+        privacy_text = about_tab.privacy_text_edit.toPlainText()
+        self.assertIn(str(log_dir), privacy_text)
+        self.assertIn("4 MiB", privacy_text)
+        self.assertIn("14 days", privacy_text)
+
+    def test_diagnostics_subtab_toggle_copy_export_standby_clear_and_themes(
+        self,
+    ) -> None:
+        app, config_dir, log_dir = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+
+        # Clean default startup creates zero log files (delay=True at WARNING)
+        self.assertFalse(log_dir.exists())
+        self.assertFalse(app.logging_controller.verbose_enabled)
+        self.assertFalse(app.logging_controller.is_faulthandler_active)
+
+        dialog = app.open_settings_dialog()
+        about_tab = dialog.about_tab
+        self.qt_app.processEvents()
+
+        # Verify Diagnostics is the 5th sub-tab inside About
+        self.assertEqual(about_tab.sub_tabs.count(), 5)
+        self.assertEqual(about_tab.sub_tabs.tabText(4), "Diagnostics")
+        self.assertEqual(about_tab.log_path_edit.text(), str(log_dir))
+        self.assertFalse(about_tab.diagnostics_logging_checkbox.isChecked())
+        self.assertFalse(about_tab.diagnostics_cli_note_label.isVisible())
+        self.assertTrue(about_tab.export_logs_button.isEnabled())
+
+        # Copy Log Folder Path copies resolved log_dir cleanly
+        clipboard = QApplication.clipboard()
+        assert clipboard is not None
+        about_tab.copy_log_path_button.click()
+        self.assertEqual(clipboard.text(), str(log_dir))
+        self.assertEqual(about_tab.copy_log_path_button.text(), "Copied")
+
+        # Toggle Enable Diagnostic Logging (Verbose) on -> persists, enables DEBUG & crash.log
+        app.history.add_stroke(
+            StraightLineStroke(start_point=QPoint(5, 5), end_point=QPoint(50, 5))
+        )
+        about_tab.diagnostics_logging_checkbox.setChecked(True)
+        self.qt_app.processEvents()
+        self.assertTrue(app.settings_manager.settings.diagnostic_logging_enabled)
+        self.assertTrue(app.logging_controller.verbose_enabled)
+        self.assertTrue(app.logging_controller.is_faulthandler_active)
+        self.assertTrue((log_dir / CRASH_LOG_FILENAME).is_file())
+        self.assertTrue((log_dir / LOG_FILENAME).is_file())
+        # Settings toggle never mutates UndoRedoHistory
+        self.assertEqual(len(app.history.strokes), 1)
+        self.assertTrue(app.history.can_undo)
+
+        # Export Support Logs defensively returns overlay to STANDBY before QFileDialog
+        bundle_dest = config_dir.parent / "exported-support.zip"
+        observed_modes: list[OverlayMode] = []
+
+        def fake_save_dialog(_parent: QWidget, _suggested: str) -> str:
+            observed_modes.append(overlay.mode)
+            return str(bundle_dest)
+
+        about_tab._save_support_bundle_dialog = fake_save_dialog
+        dialog.tab_widget.setCurrentWidget(about_tab)
+        about_tab.sub_tabs.setCurrentIndex(4)
+        toolbar.select_tool(ToolType.DRAW)
+        self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
+        about_tab.export_logs_button.click()
+        dialog.show()
+        self.qt_app.processEvents()
+
+        self.assertEqual(observed_modes, [OverlayMode.STANDBY])
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+        self.assertTrue(bundle_dest.is_file())
+        self.assertTrue(about_tab.diagnostics_feedback_label.isVisible())
+        self.assertIn(
+            "exported-support.zip", about_tab.diagnostics_feedback_label.text()
+        )
+        with zipfile.ZipFile(bundle_dest, "r") as zf:
+            names = set(zf.namelist())
+            self.assertIn("system-info.txt", names)
+            self.assertIn("README.txt", names)
+            self.assertIn(LOG_FILENAME, names)
+
+        # Clear Logs deletes log files, resets lazy handler, shows "Logs cleared"
+        about_tab.clear_logs_button.click()
+        self.qt_app.processEvents()
+        self.assertEqual(about_tab.diagnostics_feedback_label.text(), "Logs cleared")
+        self.assertEqual(list(log_dir.iterdir()), [])
+        self.assertFalse(app.logging_controller.is_faulthandler_active)
+
+        # Reset to Defaults disables verbose diagnostic logging cleanly
+        dialog.reset_defaults_button.click()
+        self.qt_app.processEvents()
+        self.assertFalse(app.settings_manager.settings.diagnostic_logging_enabled)
+        self.assertFalse(about_tab.diagnostics_logging_checkbox.isChecked())
+        self.assertFalse(app.logging_controller.verbose_enabled)
+
+        # Theme switching (Light / Dark) applies cleanly to About -> Diagnostics
+        app.settings_manager.update(theme=ThemeMode.LIGHT)
+        self.qt_app.processEvents()
+        self.assertEqual(dialog.current_palette, LIGHT_PALETTE)
+        app.settings_manager.update(theme=ThemeMode.DARK)
+        self.qt_app.processEvents()
+        self.assertEqual(dialog.current_palette, DARK_PALETTE)
+
+    def test_debug_log_cli_override_does_not_mutate_settings_json(self) -> None:
+        app, config_dir, _log_dir = self._create_app(debug_log=True)
+        self.assertTrue(app.logging_controller.verbose_enabled)
+        self.assertTrue(app.logging_controller.debug_log_override)
+        self.assertFalse(app.settings_manager.settings.diagnostic_logging_enabled)
+        self.assertFalse((config_dir / "settings.json").exists())
+
+        dialog = app.open_settings_dialog()
+        dialog.tab_widget.setCurrentWidget(dialog.about_tab)
+        dialog.about_tab.sub_tabs.setCurrentIndex(4)
+        self.qt_app.processEvents()
+        self.assertFalse(dialog.about_tab.diagnostics_logging_checkbox.isChecked())
+        self.assertTrue(dialog.about_tab.diagnostics_cli_note_label.isVisible())
 
 
 if __name__ == "__main__":

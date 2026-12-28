@@ -161,6 +161,13 @@ def _parse_custom_toolbar_scale_percent(raw_value: Any) -> int:
     )
 
 
+def _parse_diagnostic_logging_enabled(raw_value: Any) -> bool:
+    """Parse a raw JSON diagnostic_logging_enabled flag, defaulting to False."""
+    if isinstance(raw_value, bool):
+        return raw_value
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class AppSettings:
     """Immutable, validated application configuration persisted in ``settings.json``."""
@@ -170,6 +177,7 @@ class AppSettings:
     toolbar_size: ToolbarSize = ToolbarSize.MEDIUM
     custom_toolbar_scale_percent: int = DEFAULT_TOOLBAR_SCALE_PERCENT
     keybinds: KeybindSettings = field(default_factory=KeybindSettings)
+    diagnostic_logging_enabled: bool = False
 
     def __post_init__(self) -> None:
         """Validate field types and ranges on construction."""
@@ -198,6 +206,8 @@ class AppSettings:
             )
         if not isinstance(self.keybinds, KeybindSettings):
             raise TypeError("keybinds must be a KeybindSettings instance.")
+        if not isinstance(self.diagnostic_logging_enabled, bool):
+            raise TypeError("diagnostic_logging_enabled must be a boolean.")
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize settings into a JSON-compatible dictionary."""
@@ -207,6 +217,7 @@ class AppSettings:
             "toolbar_size": self.toolbar_size.value,
             "custom_toolbar_scale_percent": self.custom_toolbar_scale_percent,
             "keybinds": self.keybinds.to_dict(),
+            "diagnostic_logging_enabled": self.diagnostic_logging_enabled,
         }
 
     @classmethod
@@ -220,4 +231,7 @@ class AppSettings:
                 data.get("custom_toolbar_scale_percent")
             ),
             keybinds=KeybindSettings.from_dict(data.get("keybinds")),
+            diagnostic_logging_enabled=_parse_diagnostic_logging_enabled(
+                data.get("diagnostic_logging_enabled")
+            ),
         )

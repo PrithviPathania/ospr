@@ -98,7 +98,7 @@ We conclude that **lightweight, structured, strictly offline logging is warrante
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

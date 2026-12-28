@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCloseEvent, QHideEvent
 from PySide6.QtWidgets import (
@@ -22,7 +25,6 @@ from ospr.hotkeys.global_hotkey_listener import HotkeyBindings
 from ospr.settings.about_info import (
     APP_NAME,
     format_config_dir_display,
-    format_version_label,
 )
 from ospr.settings.about_tab import AboutTab
 from ospr.settings.keybinds_tab import KeybindsTab
@@ -48,6 +50,7 @@ from ospr.settings.toolbar_size import (
     is_toolbar_size_smaller,
     toolbar_size_to_percent,
 )
+from ospr.version import BuildInfo, get_build_info
 
 _THEME_LABELS: dict[ThemeMode, str] = {
     ThemeMode.DARK: "Dark",
@@ -73,6 +76,13 @@ class SettingsDialog(QDialog):
         effective_toolbar_size: ToolbarSize | None = None,
         requested_scale_percent: int | None = None,
         effective_scale_percent: int | None = None,
+        log_dir: Path | None = None,
+        build_info: BuildInfo | None = None,
+        debug_log_override: bool = False,
+        on_prepare_modal_dialog: Callable[[], None] | None = None,
+        on_flush_logs: Callable[[], None] | None = None,
+        on_clear_logs: Callable[[], int] | None = None,
+        save_support_bundle_dialog: Callable[[QWidget, str], str] | None = None,
     ) -> None:
         """Initialize the modeless Settings dialog.
 
@@ -84,9 +94,19 @@ class SettingsDialog(QDialog):
                 displaying the automatic step-down hint when smaller than requested.
             requested_scale_percent: Optional requested custom scale percentage.
             effective_scale_percent: Optional active clamped scale percentage.
+            log_dir: Optional resolved diagnostic log directory (ADR 11).
+            build_info: Optional pre-collected ``BuildInfo`` snapshot (ADR 9).
+            debug_log_override: True when ``--debug-log`` forced verbose logging.
+            on_prepare_modal_dialog: Optional callback ensuring STANDBY before file dialogs.
+            on_flush_logs: Optional callback flushing log handlers prior to export.
+            on_clear_logs: Optional callback flushing/deleting local logs.
+            save_support_bundle_dialog: Optional injectable save-dialog callback for tests.
         """
         super().__init__(parent)
         self._settings_manager: SettingsManager = settings_manager
+        self._build_info: BuildInfo = (
+            build_info if build_info is not None else get_build_info()
+        )
         self._current_palette: ThemePalette = get_theme_palette(
             self._settings_manager.settings.theme
         )
@@ -102,8 +122,8 @@ class SettingsDialog(QDialog):
         # emit lastWindowClosed and terminate the entire OSPR process.
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setModal(False)
-        self.setMinimumSize(740, 560)
-        self.resize(760, 600)
+        self.setMinimumSize(740, 580)
+        self.resize(780, 620)
 
         root_layout: QVBoxLayout = QVBoxLayout(self)
         root_layout.setContentsMargins(14, 14, 14, 12)
@@ -124,6 +144,14 @@ class SettingsDialog(QDialog):
         self._about_tab: AboutTab = AboutTab(
             config_dir=self._settings_manager.config_dir,
             parent=self,
+            settings_manager=self._settings_manager,
+            log_dir=log_dir,
+            build_info=self._build_info,
+            debug_log_override=debug_log_override,
+            on_prepare_modal_dialog=on_prepare_modal_dialog,
+            on_flush_logs=on_flush_logs,
+            on_clear_logs=on_clear_logs,
+            save_support_bundle_dialog=save_support_bundle_dialog,
         )
 
         self._tab_widget.addTab(self._general_tab, "General")
@@ -136,7 +164,7 @@ class SettingsDialog(QDialog):
         footer_layout.setSpacing(8)
 
         self._version_footer_label: QLabel = QLabel(
-            f"{APP_NAME} {format_version_label()}",
+            f"{APP_NAME} {self._build_info.short_label()}",
             self,
         )
         self._version_footer_label.setObjectName("footerVersionLabel")
@@ -576,6 +604,7 @@ class SettingsDialog(QDialog):
             requested_scale_percent=self._requested_scale_percent,
             effective_scale_percent=self._effective_scale_percent,
         )
+        self._about_tab.sync_diagnostic_logging(settings.diagnostic_logging_enabled)
 
     def _on_theme_selected(self, mode: ThemeMode) -> None:
         """Persist and broadcast the selected ``ThemeMode`` immediately."""

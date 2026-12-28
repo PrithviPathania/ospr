@@ -2,57 +2,123 @@
 
 from __future__ import annotations
 
+import argparse
+import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QWindow
-from PySide6.QtWidgets import QApplication, QWidget
-from shiboken6 import Shiboken
+from ospr import __version__
+from ospr.version import BuildInfo, get_build_info
 
-from ospr.history.undo_redo_history import UndoRedoHistory
-from ospr.hotkeys.global_hotkey_listener import GlobalHotkeyListener, HotkeyBindings
-from ospr.overlay.screen_drawing_overlay_window import (
-    OverlayMode,
-    ScreenDrawingOverlayWindow,
-)
-from ospr.presets.manager import PresetManager
-from ospr.presets.models import CanvasReference, Preset, ToolConfig
-from ospr.presets.presets_panel_window import PresetsPanelWindow
-from ospr.presets.store import PresetStore
-from ospr.settings.manager import SettingsManager
-from ospr.settings.models import AppSettings, KeybindSettings, ToolbarSize
-from ospr.settings.settings_dialog import SettingsDialog
-from ospr.settings.theme import ThemePalette, get_theme_palette
-from ospr.toolbar.floating_toolbar_window import FloatingToolbarWindow
-from ospr.tools.drawing_tool import ToolType
+if TYPE_CHECKING:
+    from PySide6.QtCore import QObject
+    from PySide6.QtGui import QWindow
+    from PySide6.QtWidgets import QApplication
+
+    from ospr.diagnostics.logging_setup import DiagnosticLoggingController
+    from ospr.history.undo_redo_history import UndoRedoHistory
+    from ospr.hotkeys.global_hotkey_listener import GlobalHotkeyListener, HotkeyBindings
+    from ospr.overlay.screen_drawing_overlay_window import (
+        OverlayMode,
+        ScreenDrawingOverlayWindow,
+    )
+    from ospr.presets.manager import PresetManager
+    from ospr.presets.models import CanvasReference, ToolConfig
+    from ospr.presets.presets_panel_window import PresetsPanelWindow
+    from ospr.settings.manager import SettingsManager
+    from ospr.settings.models import AppSettings
+    from ospr.settings.settings_dialog import SettingsDialog
+    from ospr.toolbar.floating_toolbar_window import FloatingToolbarWindow
+
+_LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
-class _WindowStackingEventFilter(QObject):
-    """Re-synchronizes transient window ownership whenever a native handle is recreated."""
+def _create_window_stacking_event_filter(
+    on_handle_changed: Callable[[], None],
+    parent: QObject | None = None,
+) -> QObject:
+    """Create a QObject event filter re-syncing transient parent on WinIdChange."""
+    from PySide6.QtCore import QEvent, QObject, Qt
+    from PySide6.QtWidgets import QWidget
 
-    def __init__(
-        self,
-        on_handle_changed: Callable[[], None],
-        parent: QObject | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self._on_handle_changed: Callable[[], None] = on_handle_changed
-        self._is_shutting_down: bool = False
+    class _WindowStackingEventFilter(QObject):
+        """Re-synchronizes transient window ownership whenever a native handle is recreated."""
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        """Re-apply transient parent pairing when WinIdChange creates a new handle."""
-        event_type: QEvent.Type = event.type()
-        if event_type == QEvent.Type.Destroy:
-            self._is_shutting_down = True
-        elif (
-            event_type == QEvent.Type.WinIdChange
-            and not self._is_shutting_down
-            and isinstance(watched, QWidget)
-            and watched.testAttribute(Qt.WidgetAttribute.WA_WState_Created)
-        ):
-            self._on_handle_changed()
-        return super().eventFilter(watched, event)
+        def __init__(
+            self,
+            callback: Callable[[], None],
+            filter_parent: QObject | None = None,
+        ) -> None:
+            super().__init__(filter_parent)
+            self._on_handle_changed: Callable[[], None] = callback
+            self._is_shutting_down: bool = False
+
+        def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+            """Re-apply transient parent pairing when WinIdChange creates a new handle."""
+            event_type: QEvent.Type = event.type()
+            if event_type == QEvent.Type.Destroy:
+                self._is_shutting_down = True
+            elif (
+                event_type == QEvent.Type.WinIdChange
+                and not self._is_shutting_down
+                and isinstance(watched, QWidget)
+                and watched.testAttribute(Qt.WidgetAttribute.WA_WState_Created)
+            ):
+                self._on_handle_changed()
+            return super().eventFilter(watched, event)
+
+    return _WindowStackingEventFilter(on_handle_changed, parent)
+
+
+def parse_cli_args(
+    argv: Sequence[str] | None = None,
+) -> tuple[argparse.Namespace, list[str]]:
+    """Parse OSPR CLI flags while passing remaining Qt arguments through untouched."""
+    parser = argparse.ArgumentParser(
+        prog="ospr",
+        description="OSPR — Offline desktop screen-drawing and pixel-measurement overlay.",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="store_true",
+        help="Print OSPR version and build metadata and exit.",
+    )
+    parser.add_argument(
+        "--version-output",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Write OSPR version and build metadata to FILE and exit.",
+    )
+    parser.add_argument(
+        "--debug-log",
+        action="store_true",
+        help=(
+            "Enable verbose DEBUG diagnostic logging for this session without "
+            "modifying settings.json."
+        ),
+    )
+    raw_args: list[str] = list(sys.argv[1:]) if argv is None else list(argv)
+    return parser.parse_known_args(raw_args)
+
+
+def _emit_version_text(text: str, output_file: Path | None) -> None:
+    """Safely write version text to ``output_file`` and/or stdout (guards None stdout)."""
+    payload: str = text + "\n"
+    if output_file is not None:
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+        output_file.write_text(payload, encoding="utf-8")
+
+    stdout = sys.stdout
+    if stdout is not None:
+        try:
+            stdout.write(payload)
+            stdout.flush()
+        except (OSError, ValueError):
+            pass
 
 
 class OsprApplication:
@@ -65,8 +131,13 @@ class OsprApplication:
         hotkey_listener: GlobalHotkeyListener | None = None,
         settings_manager: SettingsManager | None = None,
         presets_manager: PresetManager | None = None,
+        *,
+        log_dir: Path | None = None,
+        enable_file_logging: bool = True,
+        debug_log: bool = False,
+        install_diagnostic_hooks: bool = True,
     ) -> None:
-        """Initialize the Qt application context, settings, presets, history, and windows.
+        """Initialize the Qt application context, settings, presets, logging, and windows.
 
         Args:
             command_line_arguments: Optional command line argument list.
@@ -74,7 +145,29 @@ class OsprApplication:
             hotkey_listener: Optional preconfigured GlobalHotkeyListener instance.
             settings_manager: Optional preconfigured SettingsManager instance (ADR 5).
             presets_manager: Optional preconfigured PresetManager instance (ADR 1).
+            log_dir: Optional explicit diagnostic log directory (test isolation, ADR 11).
+            enable_file_logging: Whether to attach the rotating file log handler.
+            debug_log: One-shot CLI ``--debug-log`` session override (never mutates settings).
+            install_diagnostic_hooks: Whether to install sys/threading/Qt capture hooks.
         """
+        from PySide6.QtWidgets import QApplication
+
+        from ospr.diagnostics.logging_setup import (
+            log_event,
+            setup_diagnostic_logging,
+        )
+        from ospr.history.undo_redo_history import UndoRedoHistory
+        from ospr.hotkeys.global_hotkey_listener import GlobalHotkeyListener
+        from ospr.overlay.screen_drawing_overlay_window import (
+            ScreenDrawingOverlayWindow,
+        )
+        from ospr.presets.manager import PresetManager
+        from ospr.presets.store import PresetStore
+        from ospr.settings.manager import SettingsManager
+        from ospr.settings.models import KeybindSettings
+        from ospr.settings.theme import get_theme_palette
+        from ospr.toolbar.floating_toolbar_window import FloatingToolbarWindow
+
         arguments: list[str] = (
             command_line_arguments if command_line_arguments is not None else sys.argv
         )
@@ -87,12 +180,40 @@ class OsprApplication:
         # Keep organizationName unset so AppConfigLocation resolves to <config_root>/OSPR/.
         self._qt_application.setApplicationName("OSPR")
         self._qt_application.setApplicationDisplayName("OSPR")
+        self._qt_application.setApplicationVersion(__version__)
 
+        self._build_info: BuildInfo = get_build_info()
         self._settings_manager: SettingsManager = (
             settings_manager if settings_manager is not None else SettingsManager()
         )
         self._settings_dialog: SettingsDialog | None = None
         initial_settings: AppSettings = self._settings_manager.settings
+        self._last_settings: AppSettings = initial_settings
+
+        self._logging_controller: DiagnosticLoggingController = (
+            setup_diagnostic_logging(
+                log_dir=log_dir,
+                enable_file_logging=enable_file_logging,
+                verbose=initial_settings.diagnostic_logging_enabled,
+                debug_log_override=debug_log,
+                install_hooks=install_diagnostic_hooks,
+            )
+        )
+        log_event(
+            _LOGGER,
+            logging.INFO,
+            "app_started",
+            f"OSPR initialized ({self._build_info.short_label()})",
+            fields={
+                "version": self._build_info.version,
+                "commit": self._build_info.git_commit,
+                "channel": self._build_info.build_channel,
+                "distribution": self._build_info.distribution,
+                "platform": self._build_info.platform_summary,
+                "screen_count": len(QApplication.screens()),
+                "verbose": self._logging_controller.verbose_enabled,
+            },
+        )
 
         if presets_manager is not None:
             self._presets_manager: PresetManager = presets_manager
@@ -139,11 +260,9 @@ class OsprApplication:
             get_theme_palette(initial_settings.theme)
         )
 
-        self._window_stacking_filter: _WindowStackingEventFilter = (
-            _WindowStackingEventFilter(
-                on_handle_changed=self._sync_toolbar_transient_parent,
-                parent=self._floating_toolbar_window,
-            )
+        self._window_stacking_filter: QObject = _create_window_stacking_event_filter(
+            on_handle_changed=self._sync_toolbar_transient_parent,
+            parent=self._floating_toolbar_window,
         )
         self._screen_drawing_overlay_window.installEventFilter(
             self._window_stacking_filter
@@ -279,18 +398,28 @@ class OsprApplication:
 
     def _toggle_drawing_tool(self) -> None:
         """Toggle Draw mode via the floating toolbar so UI and overlay stay synchronized."""
+        from ospr.tools.drawing_tool import ToolType
+
         self._floating_toolbar_window.toggle_tool(ToolType.DRAW)
 
     def _toggle_ruler_tool(self) -> None:
         """Toggle Ruler mode via the floating toolbar so UI and overlay stay synchronized."""
+        from ospr.tools.drawing_tool import ToolType
+
         self._floating_toolbar_window.toggle_tool(ToolType.RULER)
 
     def _toggle_crosshair_tool(self) -> None:
         """Toggle Crosshair mode via the floating toolbar so UI and overlay stay synchronized."""
+        from ospr.tools.drawing_tool import ToolType
+
         self._floating_toolbar_window.toggle_tool(ToolType.CROSSHAIR)
 
     def _sync_toolbar_transient_parent(self, *, ensure_handles: bool = False) -> None:
         """Attach the toolbar's QWindow to the overlay's QWindow without widget parenting."""
+        from shiboken6 import Shiboken
+
+        from ospr.diagnostics.logging_setup import log_once
+
         if not (
             Shiboken.isValid(self._screen_drawing_overlay_window)
             and Shiboken.isValid(self._floating_toolbar_window)
@@ -310,7 +439,25 @@ class OsprApplication:
             and toolbar_handle is not None
             and toolbar_handle.transientParent() is not overlay_handle
         ):
-            toolbar_handle.setTransientParent(overlay_handle)
+            try:
+                toolbar_handle.setTransientParent(overlay_handle)
+                log_once(
+                    _LOGGER,
+                    logging.DEBUG,
+                    "transient_parent_synced",
+                    "Synchronized toolbar transient parent to overlay window.",
+                    event="transient_parent_synced",
+                    fields={"applied": True},
+                )
+            except RuntimeError as exc:
+                log_once(
+                    _LOGGER,
+                    logging.WARNING,
+                    "transient_parent_failed",
+                    "Failed to attach toolbar transient parent to overlay window.",
+                    event="transient_parent_failed",
+                    fields={"applied": False, "error_type": type(exc).__name__},
+                )
 
     def _ensure_toolbar_on_top(self) -> None:
         """Raise the floating toolbar above the overlay without stealing keyboard focus."""
@@ -319,7 +466,7 @@ class OsprApplication:
 
     def _capture_canvas_snapshot(
         self,
-    ) -> tuple[tuple, CanvasReference, ToolConfig]:
+    ) -> tuple[tuple[Any, ...], CanvasReference, ToolConfig]:
         """Return current overlay strokes, canvas reference, and tool config (ADR 1)."""
         return (
             self._history.strokes,
@@ -329,6 +476,10 @@ class OsprApplication:
 
     def _on_preset_loaded(self, preset: object, _slot: object) -> None:
         """Apply a hot-loaded or imported preset undoably onto the overlay canvas."""
+        from shiboken6 import Shiboken
+
+        from ospr.presets.models import Preset
+
         if not isinstance(preset, Preset):
             return
         self._screen_drawing_overlay_window.apply_preset(preset)
@@ -336,11 +487,15 @@ class OsprApplication:
             self._presets_panel.notify_preset_loaded(preset)
 
     def _prepare_for_modal_dialog(self) -> None:
-        """Switch overlay to STANDBY before opening modal QFileDialogs (ADR 1)."""
+        """Switch overlay to STANDBY before opening modal QFileDialogs (ADRs 1 & 11)."""
         self._floating_toolbar_window.select_tool(None)
 
     def open_presets_panel(self) -> PresetsPanelWindow:
         """Return the overlay to STANDBY and show/focus the single PresetsPanelWindow."""
+        from shiboken6 import Shiboken
+
+        from ospr.presets.presets_panel_window import PresetsPanelWindow
+
         self._floating_toolbar_window.select_tool(None)
 
         if self._presets_panel is None or not Shiboken.isValid(self._presets_panel):
@@ -365,6 +520,10 @@ class OsprApplication:
 
     def open_settings_dialog(self) -> SettingsDialog:
         """Return the overlay to STANDBY and show/focus the single SettingsDialog."""
+        from shiboken6 import Shiboken
+
+        from ospr.settings.settings_dialog import SettingsDialog
+
         self._floating_toolbar_window.select_tool(None)
 
         if self._settings_dialog is None or not Shiboken.isValid(self._settings_dialog):
@@ -380,6 +539,12 @@ class OsprApplication:
                 effective_scale_percent=(
                     self._floating_toolbar_window.effective_scale_percent
                 ),
+                log_dir=self._logging_controller.log_dir,
+                build_info=self._build_info,
+                debug_log_override=self._logging_controller.debug_log_override,
+                on_prepare_modal_dialog=self._prepare_for_modal_dialog,
+                on_flush_logs=self._logging_controller.flush,
+                on_clear_logs=self._logging_controller.clear_logs,
             )
             self._settings_dialog.keybind_recording_changed.connect(
                 self._global_hotkey_listener.set_suspended
@@ -405,9 +570,42 @@ class OsprApplication:
         return self._settings_dialog
 
     def _on_settings_changed(self, settings: object) -> None:
-        """Apply persisted theme, toolbar size, and keybind changes live (ADRs 7, 8 & 17)."""
+        """Apply persisted theme, toolbar size, keybinds & logging live (ADRs 7, 8, 11 & 17)."""
+        from shiboken6 import Shiboken
+
+        from ospr.diagnostics.logging_setup import log_event
+        from ospr.settings.models import AppSettings, ToolbarSize
+        from ospr.settings.theme import ThemePalette, get_theme_palette
+
         if not isinstance(settings, AppSettings):
             return
+
+        changed_keys: list[str] = []
+        previous = self._last_settings
+        for field_name in (
+            "theme",
+            "toolbar_size",
+            "custom_toolbar_scale_percent",
+            "keybinds",
+            "diagnostic_logging_enabled",
+        ):
+            if getattr(previous, field_name) != getattr(settings, field_name):
+                changed_keys.append(field_name)
+        self._last_settings = settings
+
+        self._logging_controller.set_verbose(settings.diagnostic_logging_enabled)
+        if changed_keys:
+            log_event(
+                _LOGGER,
+                logging.INFO,
+                "settings_updated",
+                "Application settings updated.",
+                fields={
+                    "changed_keys": changed_keys,
+                    "verbose": self._logging_controller.verbose_enabled,
+                },
+            )
+
         palette: ThemePalette = get_theme_palette(settings.theme)
         theme_changed: bool = palette != self._floating_toolbar_window.current_palette
         size_changed: bool = (
@@ -462,6 +660,10 @@ class OsprApplication:
         effective: object,
     ) -> None:
         """Forward display-clamped effective toolbar size to SettingsDialog if open."""
+        from shiboken6 import Shiboken
+
+        from ospr.settings.models import ToolbarSize
+
         if (
             isinstance(requested, ToolbarSize)
             and isinstance(effective, ToolbarSize)
@@ -481,25 +683,37 @@ class OsprApplication:
 
     def _close_presets_panel(self) -> None:
         """Close the lazily instantiated PresetsPanelWindow cleanly if it exists."""
+        from shiboken6 import Shiboken
+
         if self._presets_panel is not None and Shiboken.isValid(self._presets_panel):
             self._presets_panel.close()
 
     def _close_settings_dialog(self) -> None:
         """Close the lazily instantiated SettingsDialog cleanly if it exists."""
+        from shiboken6 import Shiboken
+
         if self._settings_dialog is not None and Shiboken.isValid(
             self._settings_dialog
         ):
             self._settings_dialog.close()
 
     def _on_about_to_quit(self) -> None:
-        """Stop global hotkeys and close utility dialogs cleanly on application exit."""
+        """Stop global hotkeys, close utility dialogs, and shut down logging cleanly."""
+        from ospr.diagnostics.logging_setup import log_event
+
+        log_event(_LOGGER, logging.INFO, "app_shutdown", "OSPR shutting down.")
         self._close_presets_panel()
         self._close_settings_dialog()
         self._global_hotkey_listener.set_suspended(False)
         self._global_hotkey_listener.stop()
+        self._logging_controller.shutdown()
 
     def _on_overlay_mode_changed(self, mode: OverlayMode) -> None:
         """Keep toolbar above overlay and auto-hide utility panels in INTERACTIVE mode."""
+        from shiboken6 import Shiboken
+
+        from ospr.overlay.screen_drawing_overlay_window import OverlayMode
+
         self._ensure_toolbar_on_top()
         if mode is OverlayMode.INTERACTIVE:
             if (
@@ -514,6 +728,16 @@ class OsprApplication:
                 and self._presets_panel.isVisible()
             ):
                 self._presets_panel.hide()
+
+    @property
+    def build_info(self) -> BuildInfo:
+        """Return the ``BuildInfo`` snapshot collected at startup (ADR 9)."""
+        return self._build_info
+
+    @property
+    def logging_controller(self) -> DiagnosticLoggingController:
+        """Return the active ``DiagnosticLoggingController`` (ADR 11)."""
+        return self._logging_controller
 
     @property
     def presets_manager(self) -> PresetManager:
@@ -574,13 +798,20 @@ class OsprApplication:
             self._ensure_toolbar_on_top()
             return self._qt_application.exec()
         finally:
-            self._close_presets_panel()
-            self._close_settings_dialog()
-            self._global_hotkey_listener.set_suspended(False)
-            self._global_hotkey_listener.stop()
+            self._on_about_to_quit()
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     """Entry point function for launching OSPR."""
-    application: OsprApplication = OsprApplication()
+    parsed, remaining_qt_args = parse_cli_args(argv)
+    if parsed.version or parsed.version_output is not None:
+        build_info: BuildInfo = get_build_info()
+        _emit_version_text(build_info.detailed_text(), parsed.version_output)
+        sys.exit(0)
+
+    qt_argv: list[str] = [sys.argv[0], *remaining_qt_args]
+    application: OsprApplication = OsprApplication(
+        command_line_arguments=qt_argv,
+        debug_log=bool(parsed.debug_log),
+    )
     sys.exit(application.run())

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QSize, Signal
 from PySide6.QtGui import QPixmap
 
+from ospr.diagnostics.logging_setup import log_event
 from ospr.models.stroke import Stroke
 from ospr.presets.models import (
     PRESET_SLOT_COUNT,
@@ -24,6 +26,8 @@ from ospr.presets.store import PresetStore
 from ospr.presets.thumbnail import THUMBNAIL_DEFAULT_SIZE, render_preset_thumbnail
 from ospr.settings.models import ThemeMode
 from ospr.settings.theme import DARK_PALETTE, ThemePalette
+
+_LOGGER: logging.Logger = logging.getLogger(__name__)
 
 
 def build_preset_from_canvas(
@@ -158,6 +162,13 @@ class PresetManager(QObject):
         self._store.save_slot(validated, stored)
         self._slots[validated] = stored
         self._invalidate_slot_thumbnails(validated)
+        log_event(
+            _LOGGER,
+            logging.INFO,
+            "preset_slot_saved",
+            "Saved preset to slot.",
+            fields={"slot": validated},
+        )
         self.slots_changed.emit()
         return stored
 
@@ -191,6 +202,13 @@ class PresetManager(QObject):
         preset: Preset | None = self._slots[validated]
         if preset is None:
             raise ValueError(f"Slot {validated} is empty.")
+        log_event(
+            _LOGGER,
+            logging.INFO,
+            "preset_slot_loaded",
+            "Loaded preset from slot.",
+            fields={"slot": validated},
+        )
         self.preset_loaded.emit(preset, validated)
         return preset
 

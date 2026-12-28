@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -9,6 +10,10 @@ from typing import Any, TypeAlias
 
 from pynput import keyboard
 from PySide6.QtCore import QObject, Signal, SignalInstance
+
+from ospr.diagnostics.logging_setup import log_event
+
+_LOGGER: logging.Logger = logging.getLogger(__name__)
 
 MOD_NONE: int = 0
 MOD_CTRL: int = 1 << 0
@@ -403,14 +408,30 @@ class GlobalHotkeyListener(QObject):
             if self._is_listening:
                 return
             self._active_modifier_mask = 0
-            listener: Any = self._listener_factory(
-                on_press=self._handle_key_press,
-                on_release=self._handle_key_release,
-            )
-            listener.daemon = True
-            listener.start()
+            try:
+                listener: Any = self._listener_factory(
+                    on_press=self._handle_key_press,
+                    on_release=self._handle_key_release,
+                )
+                listener.daemon = True
+                listener.start()
+            except Exception as exc:
+                log_event(
+                    _LOGGER,
+                    logging.WARNING,
+                    "hotkey_listener_start_failed",
+                    "Global hotkey listener failed to start.",
+                    fields={"error_type": type(exc).__name__},
+                )
+                raise
             self._listener = listener
             self._is_listening = True
+        log_event(
+            _LOGGER,
+            logging.INFO,
+            "hotkey_listener_started",
+            "Global hotkey listener started.",
+        )
 
     def stop(self) -> None:
         """Stop the background pynput listener thread cleanly."""
@@ -431,3 +452,9 @@ class GlobalHotkeyListener(QObject):
                 and listener.is_alive()
             ):
                 listener.join(timeout=1.0)
+        log_event(
+            _LOGGER,
+            logging.INFO,
+            "hotkey_listener_stopped",
+            "Global hotkey listener stopped.",
+        )

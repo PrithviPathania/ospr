@@ -1,13 +1,15 @@
-"""Offline legal, license, deployment, and PIPA metadata for OSPR (ADR 6)."""
+"""Offline legal, license, deployment, and PIPA metadata for OSPR (ADRs 6, 9, 10 & 11)."""
 
 from __future__ import annotations
 
-import importlib.metadata
-import platform
+import logging
 from importlib.resources import files
 from pathlib import Path
 
-from ospr import __version__
+from ospr.diagnostics.logging_setup import log_once
+from ospr.version import BuildInfo, get_build_info
+
+_LOGGER: logging.Logger = logging.getLogger(__name__)
 
 APP_NAME: str = "OSPR"
 APP_DISPLAY_TITLE: str = "OSPR — On Screen Pen Ruler"
@@ -27,6 +29,7 @@ LICENSE_SPDX_ID: str = "GPL-3.0-only"
 LICENSE_NAME: str = "GNU General Public License v3.0"
 
 MEMORY_ONLY_CONFIG_LABEL: str = "Unavailable (memory-only mode)"
+MEMORY_ONLY_LOG_LABEL: str = "Unavailable (memory-only mode)"
 
 _LEGAL_ASSET_DIR: tuple[str, str] = ("assets", "legal")
 _LICENSE_FILENAME: str = "LICENSE.txt"
@@ -55,14 +58,16 @@ Platform Deployment Notes
 • Windows:
   - Uses native user32.dll (WS_EX_TRANSPARENT / WS_EX_LAYERED) click-through
     toggling without focus stealing or window flicker.
+  - Per-user installer installs to %LOCALAPPDATA%\\Programs\\OSPR without UAC
+    elevation and preserves %LOCALAPPDATA%\\OSPR across upgrades.
   - UIPI caveat: global hotkeys (defaults: F1–F8) will not trigger while an elevated
     (Run as Administrator) window has focus unless OSPR is launched with
     matching privileges.
 
 • macOS:
   - Requires Accessibility permission under System Settings -> Privacy &
-    Security -> Accessibility for the terminal or Python binary running OSPR
-    so pynput global hotkeys (defaults: F1–F8) can be received. Toolbar buttons
+    Security -> Accessibility for the terminal, Python binary, or OSPR.app so
+    pynput global hotkeys (defaults: F1–F8) can be received. Toolbar buttons
     remain usable without this permission.
   - Both Cmd + Scroll and physical Ctrl + Scroll scale crosshair line size.
   - No Screen Recording permission is required (OSPR performs zero screen
@@ -72,6 +77,12 @@ Platform Deployment Notes
   - Requires an X11 session for pynput global hotkeys (defaults: F1–F8) and
     reliable frameless always-on-top overlay positioning.
   - Wayland is not supported by pynput for system-wide keyboard hooks.
+
+Updates & Verification
+----------------------
+• OSPR is strictly offline with no auto-updater or background version checks.
+• Download updates manually from GitHub Releases and verify SHA256SUMS.txt
+  (and GitHub build provenance attestations) before running.
 
 Binary Redistribution Checklist (GPLv3 Section 6)
 -------------------------------------------------
@@ -89,9 +100,25 @@ def _read_bundled_legal_file(filename: str, fallback: str) -> str:
     try:
         resource = files("ospr").joinpath(*_LEGAL_ASSET_DIR, filename)
         if not resource.is_file():
+            log_once(
+                _LOGGER,
+                logging.WARNING,
+                f"missing_legal_asset:{filename}",
+                f"Bundled legal asset not found: {filename}",
+                event="asset_load_failed",
+                fields={"asset": filename, "reason": "not_found"},
+            )
             return fallback
         return resource.read_text(encoding="utf-8")
-    except OSError:
+    except OSError as exc:
+        log_once(
+            _LOGGER,
+            logging.WARNING,
+            f"read_legal_asset_failed:{filename}",
+            f"Failed to read bundled legal asset: {filename}",
+            event="asset_load_failed",
+            fields={"asset": filename, "error_type": type(exc).__name__},
+        )
         return fallback
 
 
@@ -113,45 +140,35 @@ def load_third_party_notices_text() -> str:
     return _read_bundled_legal_file(_THIRD_PARTY_FILENAME, fallback)
 
 
-def format_version_label() -> str:
-    """Return a concise version string for the Settings footer and About header."""
-    return f"v{__version__}"
+def format_version_label(build_info: BuildInfo | None = None) -> str:
+    """Return a concise build label for the Settings footer and About header."""
+    info: BuildInfo = build_info if build_info is not None else get_build_info()
+    return info.short_label()
 
 
-def format_runtime_summary() -> str:
+def format_runtime_summary(build_info: BuildInfo | None = None) -> str:
     """Return a privacy-safe multi-line version and runtime summary for bug reports.
 
     Strictly excludes personally identifiable fields such as hostnames,
     usernames, or machine identifiers.
     """
-    python_version: str = platform.python_version()
+    info: BuildInfo = build_info if build_info is not None else get_build_info()
+    return f"{info.detailed_text()}\nLicense: {LICENSE_SPDX_ID}"
 
-    pyside6_version: str = "unknown"
-    qt_version: str = "unknown"
-    try:
-        import PySide6
-        from PySide6.QtCore import qVersion
 
-        pyside6_version = str(getattr(PySide6, "__version__", "unknown"))
-        qt_version = str(qVersion())
-    except ImportError:
-        pass
-
-    try:
-        pynput_version: str = importlib.metadata.version("pynput")
-    except importlib.metadata.PackageNotFoundError:
-        pynput_version = "unknown"
-
-    platform_summary: str = (
-        f"{platform.system()} {platform.release()} ({platform.machine()})"
+def build_deployment_and_platform_text(build_info: BuildInfo | None = None) -> str:
+    """Build the Deployment & Platform text prefixed with active distribution info."""
+    info: BuildInfo = build_info if build_info is not None else get_build_info()
+    header: str = (
+        "Current Build & Distribution\n"
+        "----------------------------\n"
+        f"• Version: {info.short_label()}\n"
+        f"• Distribution Mode: {info.distribution}\n"
+        f"• Build Channel: {info.build_channel}\n"
+        f"• Build Metadata: build {info.build_number} "
+        f"(commit: {info.git_commit}, date: {info.build_date})\n\n"
     )
-    return (
-        f"{APP_NAME} {__version__}\n"
-        f"License: {LICENSE_SPDX_ID}\n"
-        f"Runtime: Python {python_version} | PySide6 {pyside6_version} "
-        f"(Qt {qt_version}) | pynput {pynput_version}\n"
-        f"Platform: {platform_summary}"
-    )
+    return header + DEPLOYMENT_AND_PLATFORM_TEXT
 
 
 def format_config_dir_display(config_dir: Path | None) -> str:
@@ -159,6 +176,13 @@ def format_config_dir_display(config_dir: Path | None) -> str:
     if config_dir is None:
         return MEMORY_ONLY_CONFIG_LABEL
     return str(config_dir)
+
+
+def format_log_dir_display(log_dir: Path | None) -> str:
+    """Format the resolved per-user diagnostic log directory for display in About."""
+    if log_dir is None:
+        return MEMORY_ONLY_LOG_LABEL
+    return str(log_dir)
 
 
 _PRIVACY_AND_PIPA_TEMPLATE: str = """1. No Personal Information Collection or Network Transmission
@@ -210,16 +234,38 @@ URL to your operating system's default browser.
   This subfolder is created lazily only on your first explicit save or slot
   import. Manual .ospr.json export and import occur strictly at file paths you
   choose via the file dialog.
+• Local Runtime Diagnostic Logs: Technical warnings/errors (and opt-in verbose
+  diagnostic events when you enable "Enable Diagnostic Logging (Verbose)" in
+  Settings -> About -> Diagnostics or launch with --debug-log) are written
+  locally as redacted single-line UTF-8 JSON Lines inside:
+    {log_display}
+  - Lazy creation: Normal warning-free sessions at default settings create zero
+    log directories or files.
+  - Strict caps & retention: Rotating logs are capped at 4 MiB total
+    (1 MiB x 4 files: ospr.log and ospr.log.1–.3), optional verbose crash.log is
+    capped at 256 KiB, and rotated backups / crash.log older than 14 days are
+    cleaned automatically on startup. POSIX logs use owner-only permissions
+    (0700 folder, 0600 files).
+  - Privacy redaction & zero user content: Keystrokes (zero logging inside
+    GlobalHotkeyListener._handle_key_press()), cursor coordinates, canvas
+    strokes, desktop pixels, preset names, and other windows' titles are never
+    logged. Automated redaction masks home directories, user paths, usernames,
+    emails, URI credentials, and token-like patterns.
+  - Manual export & clearing: You may inspect the log folder, export a manually
+    inspectable redacted support ZIP ("Export Support Logs..."), or delete all
+    log files with one click ("Clear Logs") under Settings -> About ->
+    Diagnostics.
 • Volatile Session State: Unsaved canvas strokes and per-category marking
   visibility toggles exist strictly in volatile memory for the active session
   and are discarded when OSPR exits.
 • Access & Deletion: You retain complete control over all local OSPR data and
-  may inspect, back up, or delete settings.json, individual slot files, or
-  the entire OSPR config folder at any time.
+  may inspect, back up, or delete settings.json, preset slot files, diagnostic
+  logs, or the OSPR config and log folders at any time.
 
 4. Third-Party Disclosure
 -------------------------
-None. Zero data leaves your device.
+None. Zero data leaves your device unless you manually choose to share an
+exported support archive or preset file yourself.
 
 5. Privacy Inquiries
 --------------------
@@ -237,10 +283,24 @@ legal counsel.
 """
 
 
-def build_privacy_and_pipa_text(config_dir: Path | None) -> str:
-    """Build the plain-language Privacy & PIPA disclosure for currently shipped features."""
+def build_privacy_and_pipa_text(
+    config_dir: Path | None,
+    log_dir: Path | None = None,
+) -> str:
+    """Build the plain-language Privacy & PIPA disclosure for shipped features."""
     config_display: str = format_config_dir_display(config_dir)
+    if log_dir is not None:
+        log_display: str = str(log_dir)
+    elif config_dir is None:
+        log_display = MEMORY_ONLY_LOG_LABEL
+    else:
+        log_display = (
+            "OS-standard per-user log folder "
+            "(Windows: %LOCALAPPDATA%\\OSPR\\logs; macOS: ~/Library/Logs/OSPR; "
+            "Linux: $XDG_STATE_HOME/OSPR/logs or ~/.local/state/OSPR/logs)"
+        )
     return _PRIVACY_AND_PIPA_TEMPLATE.format(
         config_display=config_display,
+        log_display=log_display,
         privacy_contact=PRIVACY_CONTACT,
     )

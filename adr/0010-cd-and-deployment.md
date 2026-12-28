@@ -91,7 +91,7 @@ We will adopt a **GitHub Actions-driven build, packaging, and draft-release pipe
 
 ## Status
 
-Proposed *(CI, `pyproject.toml` with `hatchling`, `PySide6-Essentials==6.12.0`, marker-based test selection, `build-verify`, and `Main-branch-protection` `CI Gate` are already implemented on `main`; release packaging, PyInstaller, signing/notarization, and `.github/workflows/release.yml` remain proposed.)*
+Implemented *(Phase 0 complete: Hatchling dynamic versioning, `scripts/generate_build_info.py`, `scripts/generate_icons.py`, `packaging/` specs/installers/entitlements/desktop/icons, `.github/workflows/release.yml`, `SHA256SUMS.txt`, and `actions/attest-build-provenance`. Phase 1 fail-closed code-signing/notarization scaffolding is wired inside the protected `release` environment pending signing-credential provisioning before public GA.)*
 
 ## Consequences
 

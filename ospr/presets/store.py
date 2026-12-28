@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 import tempfile
 from pathlib import Path
 
+from ospr.diagnostics.logging_setup import log_event
 from ospr.presets.models import (
     MAX_PRESET_FILE_BYTES,
     PRESET_FILE_EXTENSION,
@@ -18,6 +20,7 @@ from ospr.presets.models import (
 )
 from ospr.settings.store import get_user_config_dir
 
+_LOGGER: logging.Logger = logging.getLogger(__name__)
 PRESETS_DIRNAME: str = "presets"
 
 
@@ -142,7 +145,14 @@ class PresetStore:
                 tmp_file.flush()
                 os.fsync(tmp_file.fileno())
             temp_path.replace(path)
-        except OSError:
+        except OSError as exc:
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "preset_save_failed",
+                "Failed to write preset JSON file atomically.",
+                fields={"error_type": type(exc).__name__},
+            )
             if temp_path is not None:
                 try:
                     temp_path.unlink(missing_ok=True)
@@ -157,7 +167,16 @@ class PresetStore:
             return None
         try:
             return self._read_preset_file(path)
-        except (OSError, PresetValidationError):
+        except FileNotFoundError:
+            return None
+        except (OSError, PresetValidationError) as exc:
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "preset_slot_load_failed",
+                "Failed to load preset slot; ignoring invalid or unreadable file.",
+                fields={"slot": slot, "error_type": type(exc).__name__},
+            )
             return None
 
     def load_all_slots(self) -> dict[int, Preset | None]:

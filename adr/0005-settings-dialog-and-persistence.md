@@ -14,6 +14,8 @@ We will create a new `ospr/settings/` package providing an immutable typed setti
    - `settings.json` (application preferences).
    - `presets/slot_01.ospr.json` – `slot_10.ospr.json` ([ADR 1](0001-canvas-presets-and-slots.md)).
 
+   *(Cross-reference: Ephemeral rotating runtime diagnostic logs introduced by [ADR 11](0011-build-and-diagnostic-logging.md) are intentionally stored separately in each OS's standard per-user log directory — `%LOCALAPPDATA%\OSPR\logs` on Windows, `~/Library/Logs/OSPR` on macOS, and `$XDG_STATE_HOME/OSPR/logs` or `~/.local/state/OSPR/logs` on Linux — rather than mixing rotating logs into synced/backed-up config folders.)*
+
    We will create this directory **lazily** on the first explicit save (not merely when opening the app or running tests), and `SettingsStore` will accept an explicit `config_path: Path | None` override so headless and GUI tests run against `tmp_path` without touching the developer's real config directory.
 
 2. **Define a typed, versioned `AppSettings` dataclass and atomic `SettingsStore`.** We will store preferences in an immutable `@dataclass(frozen=True, slots=True)` `AppSettings` containing:

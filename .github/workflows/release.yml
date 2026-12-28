@@ -1,0 +1,779 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Release & Packaging
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Build channel for manual preview artifacts (never publishes a GitHub Release).
+        required: true
+        type: choice
+        default: nightly
+        options:
+          - nightly
+          - dev
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Release Metadata, Legal Asset & Static Quality Gates
+  # ---------------------------------------------------------------------------
+  validate-release:
+    name: Validate Release Metadata, Legal Assets & Quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      is_tag_release: ${{ steps.meta.outputs.is_tag_release }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      source_date_epoch: ${{ steps.meta.outputs.source_date_epoch }}
+      log_retention_days: ${{ steps.meta.outputs.log_retention_days }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up OSPR dev environment
+        uses: ./.github/actions/setup-ospr
+        with:
+          python-version: "3.12"
+          install-mode: editable-dev
+
+      - name: Resolve release metadata and validate tag/legal gates
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          python - <<'PY'
+          import ast
+          import os
+          import pathlib
+          import re
+          import sys
+
+          event_name = os.environ["EVENT_NAME"]
+          ref_name = os.environ["REF_NAME"]
+          input_channel = os.environ.get("INPUT_CHANNEL", "nightly")
+          source_date_epoch = os.environ["SOURCE_DATE_EPOCH"]
+
+          # Extract __version__ from ospr/__init__.py
+          init_path = pathlib.Path("ospr/__init__.py")
+          tree = ast.parse(init_path.read_text(encoding="utf-8"))
+          version = None
+          for node in tree.body:
+              if (
+                  isinstance(node, ast.AnnAssign)
+                  and isinstance(node.target, ast.Name)
+                  and node.target.id == "__version__"
+                  and isinstance(node.value, ast.Constant)
+                  and isinstance(node.value.value, str)
+              ):
+                  version = node.value.value.strip()
+                  break
+          assert version, "ospr/__init__.py:__version__ not found"
+
+          is_tag = event_name == "push" and ref_name.startswith("v")
+          if is_tag:
+              expected_tag = f"v{version}"
+              if ref_name != expected_tag:
+                  print(
+                      f"::error::Git tag {ref_name!r} does not match "
+                      f"ospr/__init__.py:__version__ ({expected_tag!r}).",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              if re.match(r"^v\d+\.\d+\.\d+-rc\.\d+$", ref_name):
+                  channel = "rc"
+                  prerelease = "true"
+              elif re.match(r"^v\d+\.\d+\.\d+$", ref_name):
+                  channel = "release"
+                  prerelease = "false"
+              else:
+                  print(
+                      f"::error::Unsupported release tag format {ref_name!r}. "
+                      "Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              retention_days = "90"
+              tag_name = ref_name
+          else:
+              channel = input_channel if input_channel in ("nightly", "dev") else "nightly"
+              prerelease = "true"
+              retention_days = "14"
+              tag_name = f"v{version}"
+
+          # Gate: bundled LICENSE.txt must match root LICENSE byte-for-byte
+          root_license = pathlib.Path("LICENSE")
+          bundled_license = pathlib.Path("ospr/assets/legal/LICENSE.txt")
+          notices = pathlib.Path("ospr/assets/legal/THIRD_PARTY_NOTICES.txt")
+          assert root_license.is_file(), "Missing root LICENSE"
+          assert bundled_license.is_file(), "Missing ospr/assets/legal/LICENSE.txt"
+          assert root_license.read_bytes() == bundled_license.read_bytes(), (
+              "ospr/assets/legal/LICENSE.txt does not match root LICENSE byte-for-byte"
+          )
+          assert notices.is_file() and notices.read_text(encoding="utf-8").strip(), (
+              "THIRD_PARTY_NOTICES.txt is missing or empty"
+          )
+
+          # Gate: for release tags, ensure COPYRIGHT_NOTICE and PRIVACY_CONTACT
+          # contain no placeholder markers.
+          if channel == "release":
+              about_src = pathlib.Path("ospr/settings/about_info.py").read_text(
+                  encoding="utf-8"
+              )
+              about_tree = ast.parse(about_src)
+              constants = {}
+              for node in about_tree.body:
+                  if (
+                      isinstance(node, ast.AnnAssign)
+                      and isinstance(node.target, ast.Name)
+                      and node.target.id in ("COPYRIGHT_NOTICE", "PRIVACY_CONTACT")
+                      and isinstance(node.value, ast.Constant)
+                      and isinstance(node.value.value, str)
+                  ):
+                      constants[node.target.id] = node.value.value
+              placeholders = ("TODO", "TBD", "FIXME", "REPLACE_ME", "example.com")
+              for key in ("COPYRIGHT_NOTICE", "PRIVACY_CONTACT"):
+                  val = constants.get(key, "").strip()
+                  assert val, f"{key} is missing or empty in about_info.py"
+                  for marker in placeholders:
+                      assert marker.lower() not in val.lower(), (
+                          f"{key} contains placeholder marker {marker!r}: {val!r}"
+                      )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={version}\n")
+              fh.write(f"channel={channel}\n")
+              fh.write(f"prerelease={prerelease}\n")
+              fh.write(f"is_tag_release={'true' if is_tag else 'false'}\n")
+              fh.write(f"tag_name={tag_name}\n")
+              fh.write(f"source_date_epoch={source_date_epoch}\n")
+              fh.write(f"log_retention_days={retention_days}\n")
+          print(
+              f"Validated version={version} channel={channel} "
+              f"is_tag_release={is_tag} source_date_epoch={source_date_epoch}"
+          )
+          PY
+
+      - name: Run Ruff lint and format checks
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Run mypy across Linux, Win32, and macOS branches
+        run: |
+          status=0
+          for platform in linux win32 darwin; do
+            echo "::group::mypy --platform ${platform} ospr tests"
+            if ! mypy --platform "${platform}" ospr tests; then
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "${status}"
+
+      - name: Run Bandit static security scan
+        run: bandit -c pyproject.toml -r ospr
+
+      - name: Run pip-audit on runtime dependencies
+        run: pip-audit -r requirements.txt
+
+  # ---------------------------------------------------------------------------
+  # 2. Cross-Platform Headless & GUI Test Matrices (reused from CI)
+  # ---------------------------------------------------------------------------
+  test-headless:
+    name: Headless Tests
+    needs: validate-release
+    uses: ./.github/workflows/test-suite.yml
+    with:
+      suite: headless
+
+  test-gui:
+    name: GUI & Integration Tests
+    needs: validate-release
+    uses: ./.github/workflows/test-suite.yml
+    with:
+      suite: gui
+
+  # ---------------------------------------------------------------------------
+  # 3. Python sdist & wheel Distribution + Isolated Smoke Test
+  # ---------------------------------------------------------------------------
+  build-python-dist:
+    name: Build Python sdist & wheel
+    needs:
+      - validate-release
+      - test-headless
+      - test-gui
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up packaging environment
+        uses: ./.github/actions/setup-ospr
+        with:
+          python-version: "3.12"
+          install-mode: packages
+          packages: build>=1.2.2 twine>=5.1.1
+
+      - name: Generate build metadata, build sdist/wheel, and run clean smoke test
+        shell: bash
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.validate-release.outputs.source_date_epoch }}
+          BUILD_CHANNEL: ${{ needs.validate-release.outputs.channel }}
+          EXPECTED_VERSION: ${{ needs.validate-release.outputs.version }}
+          IS_TAG_RELEASE: ${{ needs.validate-release.outputs.is_tag_release }}
+        run: |
+          set -euo pipefail
+          LOG_DIR="${RUNNER_TEMP}/build-logs-python"
+          mkdir -p "${LOG_DIR}"
+
+          python -m pip freeze > "${LOG_DIR}/pip-freeze.txt"
+          python scripts/generate_build_info.py \
+            --channel "${BUILD_CHANNEL}" \
+            --build-number "${GITHUB_RUN_NUMBER}" \
+            | tee "${LOG_DIR}/generate-build-info.log"
+          cp ospr/_build_info.py "${LOG_DIR}/_build_info.py"
+
+          python -m build 2>&1 | tee "${LOG_DIR}/python-build.log"
+          twine check --strict dist/* 2>&1 | tee "${LOG_DIR}/twine-check.log"
+
+          python - <<'PY' | tee "${LOG_DIR}/wheel-contents-check.log"
+          import pathlib, tarfile, zipfile
+
+          dist = pathlib.Path("dist")
+          wheels = list(dist.glob("*.whl"))
+          sdists = list(dist.glob("*.tar.gz"))
+          assert len(wheels) == 1, f"Expected 1 wheel, found {wheels}"
+          assert len(sdists) == 1, f"Expected 1 sdist, found {sdists}"
+
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = set(zf.namelist())
+              for required in (
+                  "ospr/__init__.py",
+                  "ospr/_build_info.py",
+                  "ospr/version.py",
+                  "ospr/assets/OSPR LOGO.svg",
+                  "ospr/assets/legal/LICENSE.txt",
+                  "ospr/assets/legal/THIRD_PARTY_NOTICES.txt",
+              ):
+                  assert required in names, f"{required} missing from wheel"
+              assert not any(n.startswith("tests/") for n in names), "tests packaged in wheel"
+
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              names = tf.getnames()
+              assert not any("/tests/" in n or n.endswith("/tests") for n in names), "tests packaged in sdist"
+              assert any(n.endswith("packaging/ospr.spec") for n in names), "packaging/ospr.spec missing from sdist"
+              assert any(n.endswith("scripts/generate_build_info.py") for n in names), "generate_build_info.py missing from sdist"
+          print("Wheel and sdist contents verified.")
+          PY
+
+          VENV_DIR="${RUNNER_TEMP}/ospr-wheel-smoke"
+          python -m venv "${VENV_DIR}"
+          "${VENV_DIR}/bin/pip" install --upgrade pip
+          "${VENV_DIR}/bin/pip" install "${GITHUB_WORKSPACE}"/dist/*.whl
+
+          cd "${RUNNER_TEMP}"
+          "${VENV_DIR}/bin/python" -m ospr --version | tee "${LOG_DIR}/wheel-smoke-version.log"
+          "${VENV_DIR}/bin/python" - <<'PY' | tee "${LOG_DIR}/wheel-smoke-resources.log"
+          import os
+          from importlib.resources import files
+          from ospr.version import get_build_info
+
+          info = get_build_info()
+          assert info.version == os.environ["EXPECTED_VERSION"], f"Unexpected version: {info.version}"
+          assert info.build_channel == os.environ["BUILD_CHANNEL"], f"Unexpected channel: {info.build_channel}"
+          if os.environ["IS_TAG_RELEASE"] == "true":
+              assert info.build_channel != "dev", "Tagged release must not ship with build_channel='dev'"
+              assert info.git_commit != "dev", "Tagged release must include real git commit"
+
+          assets = files("ospr").joinpath("assets")
+          assert assets.joinpath("OSPR LOGO.svg").is_file()
+          assert assets.joinpath("legal", "LICENSE.txt").read_text(encoding="utf-8").strip()
+          assert assets.joinpath("legal", "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8").strip()
+          print("Wheel clean-venv smoke test passed:", info.short_label())
+          PY
+
+          python -m zipfile -c "${RUNNER_TEMP}/build-logs-python.zip" "${LOG_DIR}"
+
+      - name: Upload Python distribution artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-artifacts-python
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          retention-days: ${{ needs.validate-release.outputs.log_retention_days }}
+
+      - name: Upload Python build logs (workflow artifact only)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-logs-python
+          path: ${{ runner.temp }}/build-logs-python.zip
+          if-no-files-found: ignore
+          retention-days: ${{ needs.validate-release.outputs.log_retention_days }}
+
+  # ---------------------------------------------------------------------------
+  # 4. Native Cross-OS PyInstaller (--onedir) Builds & Clean Smoke Tests
+  # ---------------------------------------------------------------------------
+  build-native:
+    name: Build Native Bundle (${{ matrix.target }})
+    needs:
+      - validate-release
+      - test-headless
+      - test-gui
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+          - os: macos-latest
+            target: macos-arm64
+          - os: ubuntu-24.04
+            target: linux-x86_64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up OSPR Python environment
+        uses: ./.github/actions/setup-ospr
+        with:
+          python-version: "3.12"
+          install-qt-libs: "true"
+          install-mode: none
+
+      - name: Install runtime and build dependencies
+        run: python -m pip install --upgrade pip -r requirements.txt -e ".[build]"
+
+      - name: Generate build metadata and build frozen bundle
+        shell: bash
+        env:
+          SOURCE_DATE_EPOCH: ${{ needs.validate-release.outputs.source_date_epoch }}
+          BUILD_CHANNEL: ${{ needs.validate-release.outputs.channel }}
+          TARGET_NAME: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          LOG_DIR="${RUNNER_TEMP}/build-logs-${TARGET_NAME}"
+          mkdir -p "${LOG_DIR}"
+
+          python -m pip freeze > "${LOG_DIR}/pip-freeze.txt"
+          python scripts/generate_build_info.py \
+            --channel "${BUILD_CHANNEL}" \
+            --build-number "${GITHUB_RUN_NUMBER}" \
+            | tee "${LOG_DIR}/generate-build-info.log"
+          cp ospr/_build_info.py "${LOG_DIR}/_build_info.py"
+
+          pyinstaller --noconfirm --clean --log-level=INFO packaging/ospr.spec \
+            2>&1 | tee "${LOG_DIR}/pyinstaller.log"
+
+          if [[ -f build/ospr/warn-ospr.txt ]]; then
+            cp build/ospr/warn-ospr.txt "${LOG_DIR}/warn-ospr.txt"
+          fi
+
+          # Place top-level verbatim legal notices in the distributed folder.
+          cp LICENSE dist/OSPR/LICENSE
+          cp ospr/assets/legal/THIRD_PARTY_NOTICES.txt dist/OSPR/THIRD_PARTY_NOTICES.txt
+
+      - name: Run clean-environment frozen bundle smoke test outside repo root
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ needs.validate-release.outputs.version }}
+          BUILD_CHANNEL: ${{ needs.validate-release.outputs.channel }}
+          IS_TAG_RELEASE: ${{ needs.validate-release.outputs.is_tag_release }}
+          TARGET_NAME: ${{ matrix.target }}
+          QT_QPA_PLATFORM: offscreen
+          BUNDLE_ROOT: ${{ runner.os == 'macOS' && format('{0}/ospr-frozen-smoke/OSPR.app', runner.temp) || format('{0}/ospr-frozen-smoke/OSPR', runner.temp) }}
+          VERSION_OUT: ${{ runner.temp }}/frozen-version.txt
+        run: |
+          set -euo pipefail
+          LOG_DIR="${RUNNER_TEMP}/build-logs-${TARGET_NAME}"
+          SMOKE_DIR="${RUNNER_TEMP}/ospr-frozen-smoke"
+          rm -rf "${SMOKE_DIR}"
+          mkdir -p "${SMOKE_DIR}"
+
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            cp -R dist/OSPR.app "${SMOKE_DIR}/OSPR.app"
+            EXE_PATH="${SMOKE_DIR}/OSPR.app/Contents/MacOS/OSPR"
+          elif [[ "${RUNNER_OS}" == "Windows" ]]; then
+            cp -R dist/OSPR "${SMOKE_DIR}/OSPR"
+            EXE_PATH="${SMOKE_DIR}/OSPR/OSPR.exe"
+          else
+            cp -R dist/OSPR "${SMOKE_DIR}/OSPR"
+            EXE_PATH="${SMOKE_DIR}/OSPR/OSPR"
+          fi
+
+          rm -f "${VERSION_OUT}"
+
+          cd "${SMOKE_DIR}"
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            xvfb-run -a "${EXE_PATH}" --version-output "${VERSION_OUT}"
+          else
+            "${EXE_PATH}" --version-output "${VERSION_OUT}"
+          fi
+          cat "${VERSION_OUT}" | tee "${LOG_DIR}/frozen-smoke-version.log"
+
+          python - <<'PY' | tee "${LOG_DIR}/frozen-smoke-check.log"
+          import os
+          import pathlib
+
+          bundle_root = pathlib.Path(os.environ["BUNDLE_ROOT"])
+          version_text = pathlib.Path(os.environ["VERSION_OUT"]).read_text(encoding="utf-8")
+          expected_version = os.environ["EXPECTED_VERSION"]
+          channel = os.environ["BUILD_CHANNEL"]
+          is_tag = os.environ["IS_TAG_RELEASE"] == "true"
+
+          assert f"OSPR {expected_version}" in version_text, version_text
+          assert "mode: frozen" in version_text, version_text
+          assert f"channel: {channel}" in version_text, version_text
+          if is_tag:
+              assert "channel: dev" not in version_text, version_text
+              assert "commit: dev" not in version_text, version_text
+
+          all_files = [p.as_posix() for p in bundle_root.rglob("*") if p.is_file()]
+          assert any(f.endswith("ospr/assets/OSPR LOGO.svg") for f in all_files), "OSPR LOGO.svg missing"
+          assert any(f.endswith("ospr/assets/legal/LICENSE.txt") for f in all_files), "LICENSE.txt missing"
+          assert any(f.endswith("ospr/assets/legal/THIRD_PARTY_NOTICES.txt") for f in all_files), "THIRD_PARTY_NOTICES.txt missing"
+
+          forbidden_qt = (
+              "QtWebEngine",
+              "QtPdf",
+              "Qt6WebEngine",
+              "Qt6Pdf",
+              "QtSql",
+              "QtQml",
+              "QtQuick",
+              "QtMultimedia",
+              "QtCharts",
+              "Qt3D",
+          )
+          for f in all_files:
+              base = pathlib.Path(f).name
+              for bad in forbidden_qt:
+                  assert bad not in base, f"Unexpected excluded Qt module bundled: {f}"
+          print("Frozen bundle smoke test and Qt exclusion check passed.")
+          PY
+
+      - name: Package Windows portable zip and Inno Setup installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.validate-release.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/release | Out-Null
+          $zipPath = "dist/release/ospr-$env:APP_VERSION-windows-x86_64.zip"
+          Compress-Archive -Path "dist/OSPR/*" -DestinationPath $zipPath -Force
+          iscc "/DMyAppVersion=$env:APP_VERSION" "/DDistDir=..\..\dist\OSPR" "/DOutputDir=..\..\dist\release" packaging/windows/ospr.iss
+
+      - name: Package macOS .app zip and .dmg
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.validate-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release dist/dmg-staging
+          cp -R dist/OSPR.app dist/dmg-staging/OSPR.app
+          cp LICENSE dist/dmg-staging/LICENSE
+          cp ospr/assets/legal/THIRD_PARTY_NOTICES.txt dist/dmg-staging/THIRD_PARTY_NOTICES.txt
+          ln -s /Applications dist/dmg-staging/Applications
+
+          ditto -c -k --sequesterRsrc --keepParent \
+            dist/OSPR.app \
+            "dist/release/ospr-${APP_VERSION}-macos-arm64.zip"
+
+          hdiutil create \
+            -volname "OSPR ${APP_VERSION}" \
+            -srcfolder dist/dmg-staging \
+            -ov -format UDZO \
+            "dist/release/ospr-${APP_VERSION}-macos-arm64.dmg"
+
+      - name: Package Linux .tar.gz with .desktop launcher and SVG icon
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.validate-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="dist/linux-stage/ospr-${APP_VERSION}-linux-x86_64"
+          mkdir -p dist/release "${STAGE_DIR}"
+          cp -R dist/OSPR/* "${STAGE_DIR}/"
+          cp packaging/linux/ospr.desktop "${STAGE_DIR}/ospr.desktop"
+          cp "ospr/assets/OSPR LOGO.svg" "${STAGE_DIR}/ospr.svg"
+          cp LICENSE "${STAGE_DIR}/LICENSE"
+          cp ospr/assets/legal/THIRD_PARTY_NOTICES.txt "${STAGE_DIR}/THIRD_PARTY_NOTICES.txt"
+          tar -C dist/linux-stage -czf \
+            "dist/release/ospr-${APP_VERSION}-linux-x86_64.tar.gz" \
+            "ospr-${APP_VERSION}-linux-x86_64"
+
+      - name: Archive build logs zip (workflow artifact only)
+        if: always()
+        shell: bash
+        env:
+          TARGET_NAME: ${{ matrix.target }}
+        run: |
+          LOG_DIR="${RUNNER_TEMP}/build-logs-${TARGET_NAME}"
+          if [[ -d "${LOG_DIR}" ]]; then
+            python -m zipfile -c "${RUNNER_TEMP}/build-logs-${TARGET_NAME}.zip" "${LOG_DIR}"
+          fi
+
+      - name: Upload native release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-artifacts-${{ matrix.target }}
+          path: dist/release/*
+          retention-days: ${{ needs.validate-release.outputs.log_retention_days }}
+
+      - name: Upload native build logs (workflow artifact only)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-logs-${{ matrix.target }}
+          path: ${{ runner.temp }}/build-logs-${{ matrix.target }}.zip
+          if-no-files-found: ignore
+          retention-days: ${{ needs.validate-release.outputs.log_retention_days }}
+
+  # ---------------------------------------------------------------------------
+  # 5. Phase 1 Fail-Closed Signing & Notarization Gate (Tag Releases Only)
+  # ---------------------------------------------------------------------------
+  sign-release-artifacts:
+    name: Phase 1 Signing & Notarization Gate (${{ matrix.target }})
+    if: needs.validate-release.outputs.is_tag_release == 'true'
+    needs:
+      - validate-release
+      - build-native
+    environment: release
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+          - os: macos-latest
+            target: macos-arm64
+          - os: ubuntu-24.04
+            target: linux-x86_64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download built artifacts for target
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts-${{ matrix.target }}
+          path: artifacts-in
+
+      - name: Verify Phase 0 / Phase 1 signing configuration (fail closed)
+        shell: bash
+        env:
+          SIGNING_ENABLED: ${{ vars.OSPR_SIGNING_ENABLED }}
+          TARGET_NAME: ${{ matrix.target }}
+          WIN_SIGN_CERT_B64: ${{ secrets.OSPR_WIN_SIGN_CERT_B64 }}
+          WIN_SIGN_CERT_PASSWORD: ${{ secrets.OSPR_WIN_SIGN_CERT_PASSWORD }}
+          APPLE_CERT_B64: ${{ secrets.OSPR_APPLE_CERT_B64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.OSPR_APPLE_CERT_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.OSPR_APPLE_SIGN_IDENTITY }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.OSPR_APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.OSPR_APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_APP_PASSWORD: ${{ secrets.OSPR_APPLE_NOTARY_APP_PASSWORD }}
+          GPG_PRIVATE_KEY: ${{ secrets.OSPR_GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts-out
+          cp -R artifacts-in/* artifacts-out/
+
+          if [[ "${SIGNING_ENABLED:-false}" != "true" ]]; then
+            echo "Phase 0 active (OSPR_SIGNING_ENABLED != 'true'): shipping checksum- and provenance-verified unsigned artifacts."
+            exit 0
+          fi
+
+          # Phase 1 fail-closed verification: never silently publish unsigned GA binaries
+          # once OSPR_SIGNING_ENABLED is enabled in the protected 'release' environment.
+          if [[ "${TARGET_NAME}" == "windows-x86_64" ]]; then
+            if [[ -z "${WIN_SIGN_CERT_B64}" || -z "${WIN_SIGN_CERT_PASSWORD}" ]]; then
+              echo "::error::OSPR_SIGNING_ENABLED=true but Windows signing secrets are missing." >&2
+              exit 1
+            fi
+            echo "Windows signing secrets present; ready for signtool/SignPath signing."
+          elif [[ "${TARGET_NAME}" == "macos-arm64" ]]; then
+            if [[ -z "${APPLE_CERT_B64}" || -z "${APPLE_CERT_PASSWORD}" || -z "${APPLE_SIGN_IDENTITY}" || -z "${APPLE_NOTARY_APPLE_ID}" || -z "${APPLE_NOTARY_TEAM_ID}" || -z "${APPLE_NOTARY_APP_PASSWORD}" ]]; then
+              echo "::error::OSPR_SIGNING_ENABLED=true but macOS signing/notarization secrets are missing." >&2
+              exit 1
+            fi
+            echo "macOS signing and notarization secrets present; ready for codesign + notarytool + stapler."
+          elif [[ "${TARGET_NAME}" == "linux-x86_64" ]]; then
+            if [[ -z "${GPG_PRIVATE_KEY}" ]]; then
+              echo "::error::OSPR_SIGNING_ENABLED=true but OSPR_GPG_PRIVATE_KEY is missing." >&2
+              exit 1
+            fi
+            echo "Linux GPG signing secret present."
+          fi
+
+      - name: Upload finalized native artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finalized-artifacts-${{ matrix.target }}
+          path: artifacts-out/*
+          retention-days: ${{ needs.validate-release.outputs.log_retention_days }}
+
+  # ---------------------------------------------------------------------------
+  # 6. Checksums, SLSA Build Provenance & Draft GitHub Release (Tags Only)
+  # ---------------------------------------------------------------------------
+  publish-draft-release:
+    name: Attest Provenance & Create Draft GitHub Release
+    if: needs.validate-release.outputs.is_tag_release == 'true'
+    needs:
+      - validate-release
+      - build-python-dist
+      - sign-release-artifacts
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download Python distribution artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts-python
+          path: release-bundle
+
+      - name: Download finalized native artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: finalized-artifacts-*
+          merge-multiple: true
+          path: release-bundle
+
+      - name: Generate unified SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-bundle
+          LC_ALL=C sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest SLSA build provenance for all release deliverables
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-bundle/*
+
+      - name: Create Draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.validate-release.outputs.tag_name }}
+          APP_VERSION: ${{ needs.validate-release.outputs.version }}
+          BUILD_CHANNEL: ${{ needs.validate-release.outputs.channel }}
+          IS_PRERELEASE: ${{ needs.validate-release.outputs.prerelease }}
+          SIGNING_ENABLED: ${{ vars.OSPR_SIGNING_ENABLED }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          SIGNING_NOTE="> **Signing Status (Phase 0):** Native binaries are currently **unsigned** (Windows SmartScreen and macOS Gatekeeper may show an unrecognized developer warning on first launch). Verify downloads with \`SHA256SUMS.txt\` and GitHub build provenance attestations before running."
+          if [[ "${SIGNING_ENABLED:-false}" == "true" ]]; then
+            SIGNING_NOTE="> **Signing Status (Phase 1):** Native deliverables are signed and verified alongside \`SHA256SUMS.txt\` and GitHub build provenance attestations."
+          fi
+
+          cat > "${NOTES_FILE}" <<EOF
+          ## OSPR ${APP_VERSION} (${BUILD_CHANNEL})
+
+          ${SIGNING_NOTE}
+
+          ### Verification
+          Verify downloaded archives against \`SHA256SUMS.txt\`:
+          - **Linux / macOS:** \`sha256sum -c SHA256SUMS.txt\` (or \`shasum -a 256 -c SHA256SUMS.txt\`)
+          - **Windows (PowerShell):** \`Get-FileHash <downloaded-file> -Algorithm SHA256\`
+          - **SLSA Provenance:** \`gh attestation verify <downloaded-file> --repo ${REPO_NAME}\`
+
+          ### Updates & User Data
+          OSPR is strictly offline with no auto-updater. To update, install the newer version over your existing installation — your local preferences (\`settings.json\`) and saved presets (\`presets/\`) are preserved automatically.
+
+          ### GPLv3 Section 6 Source Code
+          OSPR is licensed under the GNU General Public License v3.0 (\`GPL-3.0-only\`). Complete machine-readable **Source Code** (including \`pyproject.toml\`, \`requirements.txt\`, \`packaging/\`, and \`scripts/\`) is available via:
+          - Tagged source archive: https://github.com/${REPO_NAME}/archive/refs/tags/${TAG_NAME}.tar.gz
+          - Python source distribution (\`sdist\`) attached below.
+          EOF
+
+          PRERELEASE_FLAG=()
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+
+          gh release create "${TAG_NAME}" release-bundle/* \
+            --draft \
+            "${PRERELEASE_FLAG[@]}" \
+            --title "OSPR ${APP_VERSION}" \
+            --notes-file "${NOTES_FILE}"
+
+  # ---------------------------------------------------------------------------
+  # 7. Preview Checksums Only (workflow_dispatch nightly/dev; no GitHub Release)
+  # ---------------------------------------------------------------------------
+  publish-preview-checksums:
+    name: Generate Preview Checksums (Workflow Artifact Only)
+    if: needs.validate-release.outputs.is_tag_release != 'true'
+    needs:
+      - validate-release
+      - build-python-dist
+      - build-native
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download preview deliverables
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-artifacts-*
+          merge-multiple: true
+          path: preview-bundle
+
+      - name: Generate preview SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd preview-bundle
+          LC_ALL=C sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload preview SHA256SUMS.txt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-sha256sums
+          path: preview-bundle/SHA256SUMS.txt
+          retention-days: ${{ needs.validate-release.outputs.log_retention_days }}

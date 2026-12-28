@@ -145,8 +145,10 @@ jobs:
           install-mode: packages
           packages: build>=1.2.2 twine>=5.1.1
 
-      - name: Build sdist and wheel
-        run: python -m build
+      - name: Generate build metadata and build sdist and wheel
+        run: |
+          python scripts/generate_build_info.py --channel dev --build-number "${GITHUB_RUN_NUMBER:-local}"
+          python -m build
 
       - name: Check distribution metadata with twine
         run: twine check --strict dist/*
@@ -164,8 +166,13 @@ jobs:
           assert len(sdists) == 1, f"Expected 1 sdist, found {sdists}"
 
           with zipfile.ZipFile(wheels[0]) as zf:
-              names = zf.namelist()
-              assert any(n == "ospr/__init__.py" for n in names), "ospr missing from wheel"
+              names = set(zf.namelist())
+              assert "ospr/__init__.py" in names, "ospr missing from wheel"
+              assert "ospr/_build_info.py" in names, "ospr/_build_info.py missing from wheel"
+              assert "ospr/version.py" in names, "ospr/version.py missing from wheel"
+              assert "ospr/assets/OSPR LOGO.svg" in names, "OSPR LOGO.svg missing from wheel"
+              assert "ospr/assets/legal/LICENSE.txt" in names, "LICENSE.txt missing from wheel"
+              assert "ospr/assets/legal/THIRD_PARTY_NOTICES.txt" in names, "THIRD_PARTY_NOTICES.txt missing from wheel"
               assert any(n.endswith("LICENSE") for n in names), "LICENSE missing from wheel"
               assert not any(n.startswith("tests/") for n in names), f"tests packaged in wheel: {names}"
 
@@ -183,16 +190,24 @@ jobs:
           "${VENV_DIR}/bin/python" -c '
           import importlib.metadata
           import importlib.util
+          from importlib.resources import files
           import ospr
           import ospr.history
+          from ospr.version import get_build_info
 
           expected_version = importlib.metadata.version("ospr")
           assert expected_version, "Installed package version is empty"
           assert ospr.__version__ == expected_version, (
               f"ospr.__version__ ({ospr.__version__!r}) != package metadata ({expected_version!r})"
           )
+          build_info = get_build_info()
+          assert build_info.version == expected_version
+          assert build_info.distribution == "source/package"
+          assert files("ospr").joinpath("assets", "legal", "LICENSE.txt").is_file()
+          assert files("ospr").joinpath("assets", "legal", "THIRD_PARTY_NOTICES.txt").is_file()
           assert importlib.util.find_spec("tests") is None, "tests should not be installed"
           '
+          "${VENV_DIR}/bin/python" -m ospr --version
           test -x "${VENV_DIR}/bin/ospr"
 
   # ---------------------------------------------------------------------------
