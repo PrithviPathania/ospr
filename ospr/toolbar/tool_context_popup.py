@@ -450,6 +450,17 @@ class ToolContextPopup(QFrame):
             self._hide_checkbox.setChecked(should_check)
             self._hide_checkbox.blockSignals(False)
 
+    def set_hide_checkbox_label(self, label: str) -> None:
+        """Update the category hide checkbox text and accessible name (ADR 17)."""
+        self._hide_checkbox.setText(label)
+        self._hide_checkbox.setAccessibleName(label)
+        self.adjustSize()
+
+    def set_all_hidden_note_text(self, text: str) -> None:
+        """Update the muted 'All markings hidden' label text (ADR 17)."""
+        self._all_hidden_note_label.setText(text)
+        self.adjustSize()
+
     def set_all_hidden_note_visible(self, visible: bool) -> None:
         """Show or hide the muted 'All markings hidden (F5)' notice."""
         should_show: bool = bool(visible)

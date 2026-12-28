@@ -45,7 +45,7 @@ We will introduce a local, offline-only preset system under a new `ospr/presets/
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

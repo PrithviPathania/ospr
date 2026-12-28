@@ -66,7 +66,7 @@ We will extend `ospr/settings/` and `GlobalHotkeyListener` to allow users to cus
 
 ## Status
 
-Proposed
+Implemented
 
 ## Consequences
 

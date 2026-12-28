@@ -19,7 +19,9 @@ OSPR (**On Screen Pen Ruler**) is a minimal, offline desktop screen-drawing and 
 - **Partial-Stroke Section Eraser (`Section Eraser`)**: Drag a swept capsule across any visible stroke to split and erase only the portion inside the radius (materializing crosshairs into bounded segments as needed), committing each drag as a single undoable action. Resize the radius (`2 px`–`200 px`, default `12 px`) via the right-click slider flyout, mouse wheel scroll (without `Ctrl`), or `Alt + Right-Click` drag (outward enlarges, inward shrinks).
 - **Command-Pattern Undo / Redo**: Reversible history for drawing, batch erasing, and Clear All.
 - **Dark / Light Mode & Configurable Toolbar Size (`Settings → General`)**: Switch live between WCAG-AA **Dark** (default) and **Light** UI chrome across the floating toolbar backgrounds/borders, right-click flyout popups, Ruler/Crosshair HUD pills, and Settings/About dialogs (preserving the original `#1E3A5F` blue toolbar SVG icons, annotation ink colors, and overlay hit-testing). Scale the floating toolbar across four crisp integer-aligned presets—**Small (`0.75×`)**, **Medium (`1.0×`, default)**, **Large (`1.25×`)**, and **Extra Large (`1.5×`)**—or dial any **Custom (`50%`–`250%`)** scale live with the horizontal slider, backed by automatic height/width clamping so every button stays reachable on screen.
-- **Modeless Settings, Keybinds Reference & Offline About (`Settings`)**: Click the bottom **Settings** gear button to open a single-instance modeless `SettingsDialog` (automatically transitioning the overlay to click-through Standby and hiding when an interactive tool activates). Includes atomic per-user JSON persistence (`settings.json`, zero Windows Registry / `QSettings`), live **Theme** and **Toolbar Size** controls, a complete read-only **Keybinds** reference, and a strictly offline **About** tab with OSPR's Home Page (`https://ospr-web.vercel.app/`), bundled GPLv3 `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, platform deployment notes, and a plain-language **Privacy & PIPA** disclosure.
+- **User-Configurable Global Keybinds (`Settings → Keybinds`, ADR 17)**: Rebind any of OSPR's eight global actions (defaults `F1`–`F8`) live to `F1`–`F20` or validated non-Shift modifier chords (`Ctrl`/`Alt`/`Meta` + optional `Shift` + `F1`–`F20`/`A`–`Z`/`0`–`9`), persisted inside `settings.json` with strict allowlist enforcement (rejects bare printable keys, Shift-only chords, `Space`/`Tab`/`Enter`/`Backspace`/`Delete`/`Escape`, OS-reserved shortcuts, and `Ctrl+Z`/`Ctrl+Y`), duplicate conflict detection, automatic listener suspension during capture, live tooltip/popup label sync, per-action resets, and one-click `"Reset Keybinds to Defaults"`.
+- **Canvas Presets, 10 Quick-Load Slots & `.ospr.json` Export/Import (ADR 1)**: Save, rename, overwrite (with inline confirmation), export, clear, and zero-latency hot-load up to 10 local presets via the **Presets** panel (`2×5` grid with vector-only RAM thumbnails — **never** desktop screenshots). Loading any slot or imported `.ospr.json` file is fully undoable via `ReplaceStrokesCommand` and applies saved `tool_config` parameters (`eraser_radius`, `crosshair_opacity`, `section_eraser_radius`, `pen_line_width`, `ruler_line_width`). Supports local focus-only keys `1`–`9` and `0` without adding global hotkeys.
+- **Modeless Settings, Keybinds & Offline About (`Settings`)**: Click the bottom **Settings** gear button to open a single-instance modeless `SettingsDialog` (automatically transitioning the overlay to click-through Standby and hiding when an interactive tool activates). Includes atomic per-user JSON persistence (`settings.json`, zero Windows Registry / `QSettings`), live **Theme** and **Toolbar Size** controls, interactive **Keybinds** customization + read-only local modifier reference, and a strictly offline **About** tab with OSPR's Home Page (`https://ospr-web.vercel.app/`), bundled GPLv3 `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, platform deployment notes, and a plain-language **Privacy & PIPA** disclosure.
 
 ## Installation
 
@@ -71,7 +73,7 @@ pytest -v
 
 ## Hotkeys
 
-OSPR listens globally for **only eight configurable hotkeys** (`F1`–`F8`) on a background daemon thread via `pynput`. All other keystrokes are ignored immediately and are never stored or logged.
+OSPR listens globally for **only eight user-configurable actions** (defaulting to `F1`–`F8`) on a background daemon thread via `pynput`. All other keystrokes are ignored immediately and are never stored or logged. Rebind any action live in **Settings → Keybinds** to **`F1`–`F20`** or a validated non-Shift modifier chord (`Ctrl`/`Alt`/`Meta` + optional `Shift` + `F1`–`F20`/`A`–`Z`/`0`–`9`). Bare printable keys, Shift-only chords, `Space`/`Tab`/`Enter`/`Backspace`/`Delete`/`Escape`, OS-reserved shortcuts (`Alt+F4`, `Cmd/Meta+Q`, `Ctrl+Alt+Delete`, `Alt+Tab`, `Meta+Tab`), and `Ctrl+Z`/`Ctrl+Y`/`Meta+Z`/`Meta+Y` are strictly rejected.
 
 | Hotkey / Modifier | Scope | Action |
 | :--- | :--- | :--- |
@@ -92,6 +94,8 @@ OSPR listens globally for **only eight configurable hotkeys** (`F1`–`F8`) on a
 | **`Ctrl + Scroll`** *(or `⌘ / Ctrl + Scroll` on macOS)* | While in **Crosshair** | Scale committed crosshair line size up/down (`1×`–`1800×`, `2 px`–`3600 px` up to full-screen coverage); resets to `1×` (`2 px`) when leaving Crosshair mode |
 | **`Scroll`** *(without `Ctrl`)* | While in **Section Eraser** | Adjust section-eraser radius in `±2 px` steps (`2 px`–`200 px`, default `12 px`) and update the preview ring and slider live |
 | **`Alt + Right-Click Drag`** | While in **Section Eraser** | Resize section-eraser radius live without erasing strokes (drag outward to enlarge, inward to shrink; press `Esc` to cancel) |
+
+| **`1`–`9` / `0`** | **Presets Panel** *(focused only)* | Quick-load Slot `1`–`9` (or Slot `10` with `0`) locally from RAM cache without global hooks |
 
 > **Note on Undo / Redo:** By design, **Undo** and **Redo** have no keyboard shortcuts (`Ctrl+Z` / `Ctrl+Y` are intentionally unbound) and are triggered exclusively by clicking the **Undo** and **Redo** buttons on the floating toolbar. This avoids conflicting with shortcuts in underlying applications.
 
@@ -117,6 +121,7 @@ When OSPR launches, a frameless, always-on-top **Floating Toolbar** appears alon
 | <img src="ospr/assets/undo.svg" alt="Undo" width="20" height="20" /> | **Undo** | Reverts the last draw, erase batch, or Clear All action. Dimmed when unavailable. |
 | <img src="ospr/assets/redo.svg" alt="Redo" width="20" height="20" /> | **Redo** | Reapplies the last undone action. Automatically cleared when any new action starts. |
 | <img src="ospr/assets/clear.svg" alt="Clear All" width="20" height="20" /> | **Clear All** (`F3`) | Clears all strokes on the canvas as a single undoable command. |
+| <img src="ospr/assets/presets.svg" alt="Presets" width="20" height="20" /> | **Presets** | Opens the always-on-top **Presets & Quick-Load Slots** (`2×5` grid) panel in Standby mode. Supports vector-only previews, local `1`–`9`/`0` hot-loading, and `.ospr.json` export/import. Intentionally has no global hotkey. |
 | <img src="ospr/assets/settings.svg" alt="Settings" width="20" height="20" /> | **Settings** | Opens the modeless **Settings** dialog (**General**, **Keybinds**, and **About**) and transitions the overlay to click-through Standby mode. Intentionally has no global hotkey. |
 
 ## App Guide
@@ -127,7 +132,7 @@ Every feature below is shown rendered directly with OSPR's overlay, floating too
 
 Drag the top handle (or toolbar background) to place the palette anywhere on screen. When **Pointer / Standby** is highlighted in slate, the canvas is completely click-through while your annotations stay visible; clicking any tool (or pressing `F1`, `F2`, or `F4`) switches into Interactive mode, and clicking the active tool again (or clicking **Pointer / Standby**) returns to Standby. **Undo** and **Redo** remain dimmed whenever their respective history stacks are empty.
 
-![OSPR Floating Toolbar overview showing Standby mode, 11-button layout with bottom Settings button, Interactive mode with enabled Undo/Redo, and Hide All active state](docs/images/guide/01-floating-toolbar-overview.png)
+![OSPR Floating Toolbar overview showing Standby mode, 12-button layout with bottom Presets and Settings buttons, Interactive mode with enabled Undo/Redo, and Hide All active state](docs/images/guide/01-floating-toolbar-overview.png)
 
 ### 2. Freehand Pen & 45°-Snapped Straight Lines (`F1`)
 
@@ -207,11 +212,15 @@ Click the bottom **Settings** gear button on the floating toolbar (below the sec
 
 ![OSPR Settings dialog open on the General tab showing live Dark and Light theme toggle, 4-step Toolbar Size selector, local settings.json path, Reset to Defaults button, and compact version/Close footer](docs/images/guide/11-settings-general.png)
 
-### 12. In-App Keybinds Reference
+### 12. Customizable Global Keybinds & Local Controls Reference (ADR 17)
 
-Open **Settings → Keybinds** for a complete, read-only reference of every global hotkey (`F1`–`F8`), interactive canvas modifier (`Shift`, `Ctrl + Scroll`, `Scroll`, `Alt + Right-Click` drag, `Escape`), and floating toolbar / right-click flyout control—alongside OSPR's deliberate guarantee that **Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)** and **Settings** have no global hotkeys. *(Planned user customization is tracked in [ADR 17](adr/0017-configurable-keybinds.md).)*
+Open **Settings → Keybinds** to customize any of OSPR's eight global hotkeys (`F1`–`F20` or validated non-Shift `Ctrl`/`Alt`/`Meta` chords) with live thread-safe rebinding, instant persistence in `settings.json`, and zero app restart required:
 
-![OSPR Settings Keybinds tab showing categorized Global Hotkeys (F1-F8), Canvas and Tool Controls, and Toolbar and Flyout Controls](docs/images/guide/12-settings-keybinds.png)
+- **Recording-safe capture:** Clicking any recorder button temporarily suspends `GlobalHotkeyListener` so pressing `F1`–`F8` captures inside the button rather than toggling overlay tools or hiding Settings. Press `Escape` to cancel without closing Settings; focus loss, tab switching, or closing Settings always resumes listening.
+- **Strict allowlist & conflict detection:** Bare printable keys, Shift-only chords, `Space`/`Tab`/`Enter`/`Backspace`/`Delete`/`Escape`, OS-reserved shortcuts (`Alt+F4`, `Cmd/Meta+Q`, `Ctrl+Alt+Delete`, `Alt+Tab`, `Meta+Tab`), and `Ctrl+Z`/`Ctrl+Y`/`Meta+Z`/`Meta+Y` are rejected with inline messages. Colliding bindings show which action already owns the key without silently stealing it.
+- **Dynamic UI sync & resets:** Toolbar tooltips and right-click flyout labels (e.g., *"Hide Pen (F10)"*, *"All markings hidden (F11)"*) update immediately. Use per-action **Reset** buttons or **Reset Keybinds to Defaults** to restore `F1`–`F8` without affecting saved presets or `UndoRedoHistory`. Canvas/tool local modifiers (`Shift`, `Ctrl + Scroll`, `Alt + Right-Drag`, `Escape`) and **Presets Panel** `1`–`9` / `0` keys remain clearly separated below in read-only sections.
+
+![OSPR Settings Keybinds tab showing customizable Global Hotkeys with live chord binding and conflict warning alongside separated read-only Canvas, Tool, and Presets controls](docs/images/guide/12-settings-keybinds.png)
 
 ### 13. Offline About, License, Deployment & Privacy / PIPA Notice (ADR 6)
 
@@ -242,20 +251,33 @@ Switch between **Dark** (default) and **Light** UI chrome live from **Settings �
 
 Adjust the floating toolbar live from **Settings → General → Toolbar Size** across four integer-aligned logical-pixel presets—or choose **Custom** and drag the **`50%`–`250%` Custom Scale slider** (`1%` steps, `PageUp`/`PageDown` `5%` steps)—without touching `QT_SCALE_FACTOR`, overlay geometry, `RulerTool` physical-pixel math, eraser radii, or `SettingsDialog` DPI scaling:
 
-| Preset / Range | Scale | Button / Icon | Drag Handle | Margin / Spacing / Separator | 11-Button Size |
+| Preset / Range | Scale | Button / Icon | Drag Handle | Margin / Spacing / Separator | 12-Button Size |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Custom Min** | `50%` (`0.50×`) | `24×24` / `14 px` | `24×12` | `4` / `3` / `1 px` | `32×325 px` |
-| **Small** | `75%` (`0.75×`) | `34×34` / `20 px` | `34×14` | `6` / `4` / `1 px` | `46×454 px` |
-| **Medium** *(default)* | `100%` (`1.00×`) | `46×46` / `28 px` | `46×18` | `8` / `6` / `2 px` | `62×622 px` |
-| **Large** | `125%` (`1.25×`) | `58×58` / `34 px` | `58×22` | `10` / `8` / `2 px` | `78×788 px` |
-| **Extra Large** | `150%` (`1.50×`) | `68×68` / `40 px` | `68×26` | `12` / `9` / `2 px` | `92×919 px` |
-| **Custom Max** | `250%` (`2.50×`) | `115×115` / `70 px` | `115×45` | `20` / `15` / `4 px` | `155×1553 px` |
+| **Custom Min** | `50%` (`0.50×`) | `24×24` / `14 px` | `24×12` | `4` / `3` / `1 px` | `32×352 px` |
+| **Small** | `75%` (`0.75×`) | `34×34` / `20 px` | `34×14` | `6` / `4` / `1 px` | `46×492 px` |
+| **Medium** *(default)* | `100%` (`1.00×`) | `46×46` / `28 px` | `46×18` | `8` / `6` / `2 px` | `62×674 px` |
+| **Large** | `125%` (`1.25×`) | `58×58` / `34 px` | `58×22` | `10` / `8` / `2 px` | `78×854 px` |
+| **Extra Large** | `150%` (`1.50×`) | `68×68` / `40 px` | `68×26` | `12` / `9` / `2 px` | `92×996 px` |
+| **Custom Max** | `250%` (`2.50×`) | `115×115` / `70 px` | `115×45` | `20` / `15` / `4 px` | `155×1683 px` |
 
 - **Edge-case guardrails:** The **`50%` floor** preserves a `24×24 px` minimum clickable target (WCAG 2.2 SC 2.5.8), keeps the drag handle `>= 12 px` tall, and prevents icon clipping inside buttons or handles. The **`250%` ceiling** renders crisp vector SVGs at up to `115×115 px` on large/4K monitors while smooth `1%` viewport height/width clamping keeps every button—including **Settings**—reachable on shorter displays without overwriting your saved preference.
 - **Unified theme + size composition:** Switching themes never resets button dimensions or border radii, and resizing never overwrites theme colors. Open right-click flyout popups dismiss cleanly on resize so they never drift off misaligned buttons.
 - **Viewport-aware placement & automatic step-down:** Initial placement uses `QScreen.availableGeometry()` (respecting taskbars and docks). Growing a right-docked toolbar expands **leftward** instead of clipping off-screen, dragging across monitors re-clamps on release, and unplugging or shrinking a display automatically clamps the *effective* size (stepping presets down to **Small** or custom percentages smoothly down to **50%**) while keeping your *requested* setting saved in `settings.json`—displaying an inline notice in Settings until you return to a taller screen.
 
 ![OSPR Floating Toolbar rendered side-by-side from Custom 50% (32x325) through Small, Medium, Large, Extra Large, and Custom 200% (124x1244) logical pixel sizes with crisp scaled original blue SVG icons](docs/images/guide/17-toolbar-size-presets.png)
+
+### 16. Canvas Presets, 10 Quick-Load Slots & `.ospr.json` Export/Import (ADR 1)
+
+Click the **Presets** button in the floating toolbar's bottom utility group (directly above **Settings**) to open the always-on-top `2×5` **Presets & Quick-Load Slots** panel. Opening the panel or launching a modal export/import file dialog automatically switches the overlay to click-through **Standby** mode so clicks are never blocked.
+
+- **Local storage & strict schema (`presets/`):** Slots are stored strictly inside `<config_dir>/presets/` using fixed filenames `slot_01.ospr.json`–`slot_10.ospr.json` (created lazily on first explicit save only; never path-traversal-prone). Files use versioned UTF-8 JSON (`schema_version = 1`, `5 MiB` cap, max `10,000` strokes and `100,000` points, exact primitive and finite-number validation) covering all six stroke models (`freehand`, `straight_line`, `axis_aligned_ruler`, `fullscreen_crosshair`, `crosshair_segment`, and `carved`) plus extensible `tool_config` (`eraser_radius`, `crosshair_opacity`, `section_eraser_radius`, `pen_line_width`, `ruler_line_width`).
+- **Vector-only RAM thumbnails (zero screenshots):** Every occupied slot displays a cached `160×90` preview rendered strictly from OSPR's own vector stroke models — **never** a desktop screenshot.
+- **Instant undoable hot-loading & local `1`–`9` / `0` keys:** Click **Load** — or press `1`–`9` (Slots `1`–`9`) or `0` (Slot `10`) while the Presets panel has local Qt focus — to swap slots instantaneously from RAM cache with zero disk reads and zero new global `pynput` hotkeys. Each load commits through `ReplaceStrokesCommand`, so clicking toolbar **Undo** immediately restores your previous canvas. Saving over an occupied slot displays an inline **Overwrite?** confirmation; loading a preset created at a different canvas resolution displays a non-blocking notice while loading coordinates `1:1`.
+- **Per-slot & file actions:** Each slot card supports **Load**, **Save**, inline **Rename** (`≤ 64` chars), **Export**, and **Clear**; panel header buttons provide **Export Current…** and **Import File…** for backup and sharing across machines.
+
+![OSPR Presets panel in Dark mode displaying the 2x5 slot grid with vector-only stroke thumbnails, inline overwrite confirmation on Slot 2, and non-blocking 4K resolution mismatch banner](docs/images/guide/18-presets-panel-dark.png)
+
+![OSPR Presets panel in Light mode showing high-contrast cards, vector-only stroke previews including carved OddEvenFill geometry, dimmed empty-slot buttons, and synthetic config path](docs/images/guide/19-presets-panel-light.png)
 
 ## Platform Caveats
 

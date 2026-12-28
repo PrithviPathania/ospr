@@ -25,12 +25,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ospr.hotkeys.global_hotkey_listener import HotkeyBindings
 from ospr.models.stroke import (
     DEFAULT_STROKE_LINE_WIDTH,
     MAX_STROKE_LINE_WIDTH,
     MIN_STROKE_LINE_WIDTH,
 )
 from ospr.overlay.screen_drawing_overlay_window import MarkingVisibilityState
+from ospr.settings.keybinds_info import format_hotkey_key
 from ospr.settings.models import (
     DEFAULT_TOOLBAR_SCALE_PERCENT,
     ThemeMode,
@@ -132,6 +134,7 @@ class FloatingToolbarWindow(QWidget):
     hide_rulers_toggled: Signal = Signal(bool)
     hide_crosshairs_toggled: Signal = Signal(bool)
     settings_requested: Signal = Signal()
+    presets_requested: Signal = Signal()
     effective_size_changed: Signal = Signal(object, object)
 
     def __init__(
@@ -141,6 +144,7 @@ class FloatingToolbarWindow(QWidget):
         theme: ThemeMode = ThemeMode.DARK,
         toolbar_size: ToolbarSize = ToolbarSize.MEDIUM,
         custom_toolbar_scale_percent: int = DEFAULT_TOOLBAR_SCALE_PERCENT,
+        hotkey_bindings: HotkeyBindings | None = None,
     ) -> None:
         """Initialize the floating toolbar window.
 
@@ -150,6 +154,8 @@ class FloatingToolbarWindow(QWidget):
             toolbar_size: Initial requested ``ToolbarSize`` preset or ``CUSTOM`` (ADR 8).
             custom_toolbar_scale_percent: Requested scale percentage in ``[50, 250]``
                 used when ``toolbar_size`` is ``ToolbarSize.CUSTOM``.
+            hotkey_bindings: Optional active ``HotkeyBindings`` for dynamic tooltips
+                and flyout checkbox labels (ADR 17).
         """
         super().__init__(parent_widget)
 
@@ -167,6 +173,9 @@ class FloatingToolbarWindow(QWidget):
         self._button_icon_files: dict[QPushButton, str] = {}
         self._separators: list[QFrame] = []
         self._visibility_state: MarkingVisibilityState = MarkingVisibilityState()
+        self._hotkey_bindings: HotkeyBindings = (
+            hotkey_bindings if hotkey_bindings is not None else HotkeyBindings()
+        )
         self._current_palette: ThemePalette = get_theme_palette(theme)
         self._current_size: ToolbarSize = toolbar_size
         self._requested_scale_percent: int = clamp_toolbar_scale_percent(
@@ -293,6 +302,11 @@ class FloatingToolbarWindow(QWidget):
     def clear_all_button(self) -> QPushButton:
         """Return the Clear All action button."""
         return self._clear_all_button
+
+    @property
+    def presets_button(self) -> QPushButton:
+        """Return the non-checkable Presets button in the bottom utility group (ADR 1)."""
+        return self._presets_button
 
     @property
     def settings_button(self) -> QPushButton:
@@ -447,10 +461,18 @@ class FloatingToolbarWindow(QWidget):
             checkable=False,
         )
 
-        # Second separator isolating the bottom utility group (ADR 5)
+        # Second separator isolating the bottom utility group (ADRs 1 & 5)
         utility_separator: QFrame = QFrame(self)
         utility_separator.setFrameShape(QFrame.Shape.HLine)
         self._separators = [separator, utility_separator]
+
+        # Presets button (non-checkable; no global hotkey per ADR 1)
+        self._presets_button: QPushButton = self._create_toolbar_button(
+            "presets.svg",
+            "Presets",
+            "Presets & Quick-Load Slots",
+            checkable=False,
+        )
 
         # Settings button (non-checkable; intentionally has no global hotkey)
         self._settings_button: QPushButton = self._create_toolbar_button(
@@ -574,6 +596,7 @@ class FloatingToolbarWindow(QWidget):
         self._undo_button.clicked.connect(self.undo_requested.emit)
         self._redo_button.clicked.connect(self.redo_requested.emit)
         self._clear_all_button.clicked.connect(self.clear_all_requested.emit)
+        self._presets_button.clicked.connect(self.presets_requested.emit)
         self._settings_button.clicked.connect(self.settings_requested.emit)
 
         for widget in (
@@ -589,10 +612,12 @@ class FloatingToolbarWindow(QWidget):
             self._redo_button,
             self._clear_all_button,
             utility_separator,
+            self._presets_button,
             self._settings_button,
         ):
             self._layout.addWidget(widget)
 
+        self._sync_hotkey_labels()
         self._sync_standby_button()
 
     def _active_screen(
@@ -958,16 +983,65 @@ class FloatingToolbarWindow(QWidget):
         button: QPushButton = self._tool_buttons[tool_type]
         button.toggle()
 
+    def set_hotkey_bindings(self, bindings: HotkeyBindings) -> None:
+        """Update toolbar tooltips and flyout labels live when keybinds change (ADR 17)."""
+        self._hotkey_bindings = bindings
+        self._sync_hotkey_labels()
+
+    def _sync_hotkey_labels(self) -> None:
+        """Refresh all hotkey-bearing tooltips and ToolContextPopup labels."""
+        active: HotkeyBindings = self._hotkey_bindings
+        draw_key: str = format_hotkey_key(active.toggle_drawing)
+        ruler_key: str = format_hotkey_key(active.toggle_ruler)
+        clear_key: str = format_hotkey_key(active.clear_all)
+        crosshair_key: str = format_hotkey_key(active.toggle_crosshair)
+        hide_all_key: str = format_hotkey_key(active.toggle_hide_all)
+        hide_pen_key: str = format_hotkey_key(active.toggle_hide_pen)
+        hide_ruler_key: str = format_hotkey_key(active.toggle_hide_ruler)
+        hide_crosshair_key: str = format_hotkey_key(active.toggle_hide_crosshair)
+
+        self._draw_button.setToolTip(
+            f"Draw ({draw_key}) — Hold Shift for 45° straight lines; "
+            "Scroll / Alt+Right-Drag / Right-click for size & hide "
+            "(click again to deselect)"
+        )
+        self._ruler_button.setToolTip(
+            f"Ruler ({ruler_key}) — Hold Shift for vertical (physical px); "
+            "Scroll / Alt+Right-Drag / Right-click for size & hide "
+            "(click again to deselect)"
+        )
+        self._crosshair_button.setToolTip(
+            f"Full-Screen Crosshair ({crosshair_key}) — Ctrl + Scroll to resize lines, "
+            "Right-click for opacity & visibility (click again to deselect)"
+        )
+        self._clear_all_button.setToolTip(f"Clear All Strokes ({clear_key})")
+
+        self._draw_context_popup.set_hide_checkbox_label(f"Hide Pen ({hide_pen_key})")
+        self._ruler_context_popup.set_hide_checkbox_label(
+            f"Hide Rulers ({hide_ruler_key})"
+        )
+        self._crosshair_context_popup.set_hide_checkbox_label(
+            f"Hide Crosshairs ({hide_crosshair_key})"
+        )
+        hidden_note: str = f"All markings hidden ({hide_all_key})"
+        for popup in self._context_popups:
+            popup.set_all_hidden_note_text(hidden_note)
+
+        self._sync_hide_all_button_appearance(self._visibility_state.hide_all)
+
     def _sync_hide_all_button_appearance(self, hidden: bool) -> None:
         """Update hide_all_button icon, accessible name, tooltip, and popup notes."""
+        hide_all_key: str = format_hotkey_key(self._hotkey_bindings.toggle_hide_all)
         if hidden:
             self._hide_all_button.setIcon(self._eye_closed_icon)
             self._hide_all_button.setAccessibleName("Show All Markings")
-            self._hide_all_button.setToolTip("Show All Markings (F5) — Markings hidden")
+            self._hide_all_button.setToolTip(
+                f"Show All Markings ({hide_all_key}) — Markings hidden"
+            )
         else:
             self._hide_all_button.setIcon(self._eye_open_icon)
             self._hide_all_button.setAccessibleName("Hide All Markings")
-            self._hide_all_button.setToolTip("Hide All Markings (F5)")
+            self._hide_all_button.setToolTip(f"Hide All Markings ({hide_all_key})")
 
         for popup in self._context_popups:
             popup.set_all_hidden_note_visible(hidden)

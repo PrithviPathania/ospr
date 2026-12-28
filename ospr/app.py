@@ -16,8 +16,12 @@ from ospr.overlay.screen_drawing_overlay_window import (
     OverlayMode,
     ScreenDrawingOverlayWindow,
 )
+from ospr.presets.manager import PresetManager
+from ospr.presets.models import CanvasReference, Preset, ToolConfig
+from ospr.presets.presets_panel_window import PresetsPanelWindow
+from ospr.presets.store import PresetStore
 from ospr.settings.manager import SettingsManager
-from ospr.settings.models import AppSettings, ToolbarSize
+from ospr.settings.models import AppSettings, KeybindSettings, ToolbarSize
 from ospr.settings.settings_dialog import SettingsDialog
 from ospr.settings.theme import ThemePalette, get_theme_palette
 from ospr.toolbar.floating_toolbar_window import FloatingToolbarWindow
@@ -60,14 +64,16 @@ class OsprApplication:
         hotkey_bindings: HotkeyBindings | None = None,
         hotkey_listener: GlobalHotkeyListener | None = None,
         settings_manager: SettingsManager | None = None,
+        presets_manager: PresetManager | None = None,
     ) -> None:
-        """Initialize the Qt application context, settings, history, hotkeys, and windows.
+        """Initialize the Qt application context, settings, presets, history, and windows.
 
         Args:
             command_line_arguments: Optional command line argument list.
-            hotkey_bindings: Optional configurable global hotkey bindings (F1–F8).
+            hotkey_bindings: Optional override for global hotkey bindings.
             hotkey_listener: Optional preconfigured GlobalHotkeyListener instance.
             settings_manager: Optional preconfigured SettingsManager instance (ADR 5).
+            presets_manager: Optional preconfigured PresetManager instance (ADR 1).
         """
         arguments: list[str] = (
             command_line_arguments if command_line_arguments is not None else sys.argv
@@ -88,6 +94,35 @@ class OsprApplication:
         self._settings_dialog: SettingsDialog | None = None
         initial_settings: AppSettings = self._settings_manager.settings
 
+        if presets_manager is not None:
+            self._presets_manager: PresetManager = presets_manager
+        else:
+            config_dir = self._settings_manager.config_dir
+            default_presets_dir = (
+                config_dir / "presets" if config_dir is not None else None
+            )
+            self._presets_manager = PresetManager(
+                store=PresetStore(presets_dir=default_presets_dir)
+            )
+        self._presets_panel: PresetsPanelWindow | None = None
+
+        persisted_bindings: HotkeyBindings = (
+            initial_settings.keybinds.to_hotkey_bindings()
+        )
+        if hotkey_listener is not None:
+            self._global_hotkey_listener: GlobalHotkeyListener = hotkey_listener
+            if hotkey_bindings is not None:
+                self._global_hotkey_listener.update_bindings(hotkey_bindings)
+            elif initial_settings.keybinds != KeybindSettings():
+                self._global_hotkey_listener.update_bindings(persisted_bindings)
+        else:
+            resolved_bindings: HotkeyBindings = (
+                hotkey_bindings if hotkey_bindings is not None else persisted_bindings
+            )
+            self._global_hotkey_listener = GlobalHotkeyListener(
+                bindings=resolved_bindings
+            )
+
         self._history: UndoRedoHistory = UndoRedoHistory()
         self._screen_drawing_overlay_window: ScreenDrawingOverlayWindow = (
             ScreenDrawingOverlayWindow(history=self._history)
@@ -98,14 +133,10 @@ class OsprApplication:
             custom_toolbar_scale_percent=(
                 initial_settings.custom_toolbar_scale_percent
             ),
+            hotkey_bindings=self._global_hotkey_listener.bindings,
         )
         self._screen_drawing_overlay_window.apply_theme(
             get_theme_palette(initial_settings.theme)
-        )
-        self._global_hotkey_listener: GlobalHotkeyListener = (
-            hotkey_listener
-            if hotkey_listener is not None
-            else GlobalHotkeyListener(bindings=hotkey_bindings)
         )
 
         self._window_stacking_filter: _WindowStackingEventFilter = (
@@ -143,9 +174,11 @@ class OsprApplication:
         self._floating_toolbar_window.clear_all_requested.connect(
             self._screen_drawing_overlay_window.clear_all
         )
+        self._floating_toolbar_window.presets_requested.connect(self.open_presets_panel)
         self._floating_toolbar_window.settings_requested.connect(
             self.open_settings_dialog
         )
+        self._presets_manager.preset_loaded.connect(self._on_preset_loaded)
         self._floating_toolbar_window.crosshair_opacity_changed.connect(
             self._screen_drawing_overlay_window.set_crosshair_opacity
         )
@@ -284,6 +317,52 @@ class OsprApplication:
         if self._floating_toolbar_window.isVisible():
             self._floating_toolbar_window.raise_()
 
+    def _capture_canvas_snapshot(
+        self,
+    ) -> tuple[tuple, CanvasReference, ToolConfig]:
+        """Return current overlay strokes, canvas reference, and tool config (ADR 1)."""
+        return (
+            self._history.strokes,
+            self._screen_drawing_overlay_window.get_canvas_reference(),
+            self._screen_drawing_overlay_window.get_tool_config(),
+        )
+
+    def _on_preset_loaded(self, preset: object, _slot: object) -> None:
+        """Apply a hot-loaded or imported preset undoably onto the overlay canvas."""
+        if not isinstance(preset, Preset):
+            return
+        self._screen_drawing_overlay_window.apply_preset(preset)
+        if self._presets_panel is not None and Shiboken.isValid(self._presets_panel):
+            self._presets_panel.notify_preset_loaded(preset)
+
+    def _prepare_for_modal_dialog(self) -> None:
+        """Switch overlay to STANDBY before opening modal QFileDialogs (ADR 1)."""
+        self._floating_toolbar_window.select_tool(None)
+
+    def open_presets_panel(self) -> PresetsPanelWindow:
+        """Return the overlay to STANDBY and show/focus the single PresetsPanelWindow."""
+        self._floating_toolbar_window.select_tool(None)
+
+        if self._presets_panel is None or not Shiboken.isValid(self._presets_panel):
+            self._presets_panel = PresetsPanelWindow(
+                preset_manager=self._presets_manager,
+                get_canvas_snapshot=self._capture_canvas_snapshot,
+                get_canvas_reference=(
+                    self._screen_drawing_overlay_window.get_canvas_reference
+                ),
+                on_prepare_modal_dialog=self._prepare_for_modal_dialog,
+                palette=self._floating_toolbar_window.current_palette,
+            )
+        else:
+            self._presets_panel.apply_theme(
+                self._floating_toolbar_window.current_palette
+            )
+
+        self._presets_panel.show()
+        self._presets_panel.raise_()
+        self._presets_panel.activateWindow()
+        return self._presets_panel
+
     def open_settings_dialog(self) -> SettingsDialog:
         """Return the overlay to STANDBY and show/focus the single SettingsDialog."""
         self._floating_toolbar_window.select_tool(None)
@@ -302,7 +381,13 @@ class OsprApplication:
                     self._floating_toolbar_window.effective_scale_percent
                 ),
             )
+            self._settings_dialog.keybind_recording_changed.connect(
+                self._global_hotkey_listener.set_suspended
+            )
         else:
+            self._settings_dialog.set_hotkey_bindings(
+                self._global_hotkey_listener.bindings
+            )
             self._settings_dialog.set_effective_toolbar_size(
                 self._floating_toolbar_window.requested_toolbar_size,
                 self._floating_toolbar_window.effective_toolbar_size,
@@ -320,7 +405,7 @@ class OsprApplication:
         return self._settings_dialog
 
     def _on_settings_changed(self, settings: object) -> None:
-        """Apply persisted theme and toolbar size changes live (ADRs 7 & 8)."""
+        """Apply persisted theme, toolbar size, and keybind changes live (ADRs 7, 8 & 17)."""
         if not isinstance(settings, AppSettings):
             return
         palette: ThemePalette = get_theme_palette(settings.theme)
@@ -334,9 +419,20 @@ class OsprApplication:
                 != self._floating_toolbar_window.requested_scale_percent
             )
         )
+        new_bindings: HotkeyBindings = settings.keybinds.to_hotkey_bindings()
+        keybinds_changed: bool = new_bindings != self._global_hotkey_listener.bindings
+
+        if keybinds_changed:
+            self._global_hotkey_listener.update_bindings(new_bindings)
+            self._floating_toolbar_window.set_hotkey_bindings(new_bindings)
+
         if theme_changed:
             self._floating_toolbar_window.apply_theme(palette)
             self._screen_drawing_overlay_window.apply_theme(palette)
+            if self._presets_panel is not None and Shiboken.isValid(
+                self._presets_panel
+            ):
+                self._presets_panel.apply_theme(palette)
         if size_changed:
             self._floating_toolbar_window.apply_size(
                 settings.toolbar_size,
@@ -347,6 +443,8 @@ class OsprApplication:
         ):
             if theme_changed or self._settings_dialog.current_palette != palette:
                 self._settings_dialog.apply_theme(palette)
+            if keybinds_changed:
+                self._settings_dialog.set_hotkey_bindings(new_bindings)
             self._settings_dialog.set_effective_toolbar_size(
                 self._floating_toolbar_window.requested_toolbar_size,
                 self._floating_toolbar_window.effective_toolbar_size,
@@ -381,6 +479,11 @@ class OsprApplication:
                 ),
             )
 
+    def _close_presets_panel(self) -> None:
+        """Close the lazily instantiated PresetsPanelWindow cleanly if it exists."""
+        if self._presets_panel is not None and Shiboken.isValid(self._presets_panel):
+            self._presets_panel.close()
+
     def _close_settings_dialog(self) -> None:
         """Close the lazily instantiated SettingsDialog cleanly if it exists."""
         if self._settings_dialog is not None and Shiboken.isValid(
@@ -389,20 +492,38 @@ class OsprApplication:
             self._settings_dialog.close()
 
     def _on_about_to_quit(self) -> None:
-        """Stop global hotkeys and close SettingsDialog cleanly on application exit."""
+        """Stop global hotkeys and close utility dialogs cleanly on application exit."""
+        self._close_presets_panel()
         self._close_settings_dialog()
+        self._global_hotkey_listener.set_suspended(False)
         self._global_hotkey_listener.stop()
 
     def _on_overlay_mode_changed(self, mode: OverlayMode) -> None:
-        """Keep toolbar above overlay and auto-hide SettingsDialog in INTERACTIVE mode."""
+        """Keep toolbar above overlay and auto-hide utility panels in INTERACTIVE mode."""
         self._ensure_toolbar_on_top()
-        if (
-            mode is OverlayMode.INTERACTIVE
-            and self._settings_dialog is not None
-            and Shiboken.isValid(self._settings_dialog)
-            and self._settings_dialog.isVisible()
-        ):
-            self._settings_dialog.hide()
+        if mode is OverlayMode.INTERACTIVE:
+            if (
+                self._settings_dialog is not None
+                and Shiboken.isValid(self._settings_dialog)
+                and self._settings_dialog.isVisible()
+            ):
+                self._settings_dialog.hide()
+            if (
+                self._presets_panel is not None
+                and Shiboken.isValid(self._presets_panel)
+                and self._presets_panel.isVisible()
+            ):
+                self._presets_panel.hide()
+
+    @property
+    def presets_manager(self) -> PresetManager:
+        """Return the shared reactive PresetManager instance."""
+        return self._presets_manager
+
+    @property
+    def presets_panel(self) -> PresetsPanelWindow | None:
+        """Return the lazily instantiated PresetsPanelWindow, or None if unopened."""
+        return self._presets_panel
 
     @property
     def settings_manager(self) -> SettingsManager:
@@ -453,7 +574,9 @@ class OsprApplication:
             self._ensure_toolbar_on_top()
             return self._qt_application.exec()
         finally:
+            self._close_presets_panel()
             self._close_settings_dialog()
+            self._global_hotkey_listener.set_suspended(False)
             self._global_hotkey_listener.stop()
 
 

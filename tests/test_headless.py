@@ -26,6 +26,7 @@ from unittest.mock import patch
 import pytest
 from pynput import keyboard
 from PySide6.QtCore import QPoint, QRect, QSize, QStandardPaths, Qt
+from PySide6.QtGui import QPainterPath
 
 from ospr.history import (
     AddStrokeCommand,
@@ -35,7 +36,17 @@ from ospr.history import (
     ReplaceStrokesCommand,
     UndoRedoHistory,
 )
-from ospr.hotkeys import HotkeyBindings
+from ospr.hotkeys import (
+    MOD_ALT,
+    MOD_CTRL,
+    MOD_META,
+    MOD_NONE,
+    MOD_SHIFT,
+    GlobalHotkeyListener,
+    HotkeyBindings,
+    HotkeyChord,
+    normalize_pynput_base_key,
+)
 from ospr.models import (
     DEFAULT_STROKE_LINE_WIDTH,
     MAX_STROKE_LINE_WIDTH,
@@ -56,6 +67,22 @@ from ospr.overlay.screen_drawing_overlay_window import (
     MarkingVisibilityState,
     ScreenDrawingOverlayWindow,
 )
+from ospr.presets import (
+    MAX_PRESET_FILE_BYTES,
+    MAX_PRESET_POINTS,
+    MAX_PRESET_STROKES,
+    PRESET_SCHEMA_VERSION,
+    CanvasReference,
+    Preset,
+    PresetManager,
+    PresetStore,
+    PresetValidationError,
+    ToolConfig,
+    build_preset_from_canvas,
+    format_slot_filename,
+    normalize_preset_name,
+    validate_slot_index,
+)
 from ospr.settings import (
     COPYRIGHT_NOTICE,
     DARK_PALETTE,
@@ -75,6 +102,8 @@ from ospr.settings import (
     TOOLBAR_SIZE_ALL_OPTIONS,
     TOOLBAR_SIZE_ORDER,
     AppSettings,
+    KeybindSettings,
+    KeybindValidationError,
     SettingsManager,
     SettingsStore,
     ThemeMode,
@@ -91,19 +120,27 @@ from ospr.settings import (
     compute_toolbar_height,
     compute_toolbar_metrics_for_percent,
     compute_toolbar_width,
+    find_conflicting_action,
     format_runtime_summary,
+    format_token_label,
     format_toolbar_size_label,
     format_version_label,
     get_theme_palette,
     get_toolbar_metrics,
     get_user_config_dir,
+    hotkey_bindings_to_tokens,
+    hotkey_value_to_token,
+    interpret_qt_key,
     is_toolbar_size_smaller,
     load_license_text,
     load_third_party_notices_text,
     parse_css_color_rgba,
     resolve_effective_custom_scale_percent,
     resolve_effective_toolbar_size,
+    token_to_hotkey_value,
+    tokens_to_hotkey_bindings,
     toolbar_size_to_percent,
+    validate_keybind_token,
 )
 from ospr.settings.toolbar_size import MIN_BUTTON_SIZE, MIN_HANDLE_HEIGHT
 from ospr.toolbar.tool_context_popup import compute_left_anchored_popup_position
@@ -1976,6 +2013,7 @@ class TestSettingsModelsAndPersistence:
             "theme": "light",
             "toolbar_size": "large",
             "custom_toolbar_scale_percent": 100,
+            "keybinds": KeybindSettings().to_dict(),
         }
         assert store.load() == custom
 
@@ -2734,3 +2772,580 @@ class TestToolbarSizeMetricsAndClampingHeadless:
             )
             == 50
         )
+
+
+# ---------------------------------------------------------------------------
+# 13. Configurable Global Keybinds Codec, Fallback & Thread Safety (ADR 17)
+# ---------------------------------------------------------------------------
+
+
+class TestKeybindCodecAndSettingsHeadless:
+    """Headless unit tests for ADR 17 codec, allowlist, fallbacks, and listener."""
+
+    def test_function_key_and_chord_round_trip(self) -> None:
+        for index in range(1, 21):
+            token = f"f{index}"
+            assert validate_keybind_token(token.upper()) == token
+            value = token_to_hotkey_value(token)
+            assert isinstance(value, keyboard.Key)
+            assert hotkey_value_to_token(value) == token
+            assert format_token_label(token) == f"F{index}"
+
+        for raw_token, expected_canonical, expected_label in (
+            ("CTRL+ALT+D", "ctrl+alt+d", "Ctrl+Alt+D"),
+            ("shift+ctrl+f1", "ctrl+shift+f1", "Ctrl+Shift+F1"),
+            ("cmd+shift+9", "meta+shift+9", "Meta+Shift+9"),
+            ("option+x", "alt+x", "Alt+X"),
+        ):
+            canonical = validate_keybind_token(raw_token)
+            assert canonical == expected_canonical
+            assert format_token_label(canonical) == expected_label
+            chord = token_to_hotkey_value(canonical)
+            assert isinstance(chord, HotkeyChord)
+            assert hotkey_value_to_token(chord) == canonical
+
+        settings = KeybindSettings(
+            toggle_drawing="ctrl+alt+d",
+            toggle_ruler="f12",
+            toggle_hide_pen="ctrl+shift+f6",
+        )
+        bindings = settings.to_hotkey_bindings()
+        assert hotkey_bindings_to_tokens(bindings) == settings.as_token_dict()
+        assert tokens_to_hotkey_bindings(settings.as_token_dict()) == bindings
+
+    @pytest.mark.parametrize(
+        "disallowed",
+        [
+            "",
+            "   ",
+            "a",
+            "z",
+            "0",
+            "9",
+            ";",
+            "space",
+            "tab",
+            "enter",
+            "return",
+            "backspace",
+            "delete",
+            "escape",
+            "esc",
+            "shift+a",
+            "shift+f1",
+            "alt+f4",
+            "meta+q",
+            "cmd+q",
+            "ctrl+alt+delete",
+            "ctrl+alt+del",
+            "alt+tab",
+            "meta+tab",
+            "ctrl+z",
+            "ctrl+y",
+            "meta+z",
+            "meta+y",
+            "ctrl+escape",
+            "ctrl+space",
+            "ctrl+tab",
+            "ctrl++a",
+            "hyper+a",
+            "ctrl+ctrl+a",
+            "f0",
+            "f21",
+        ],
+    )
+    def test_allowlist_rejects_disallowed_or_reserved_tokens(
+        self, disallowed: str
+    ) -> None:
+        with pytest.raises(KeybindValidationError):
+            validate_keybind_token(disallowed)
+
+    def test_interpret_qt_key_handles_darwin_swap_and_special_keys(self) -> None:
+        ctrl = int(Qt.KeyboardModifier.ControlModifier.value)
+        meta = int(Qt.KeyboardModifier.MetaModifier.value)
+        alt = int(Qt.KeyboardModifier.AltModifier.value)
+        shift = int(Qt.KeyboardModifier.ShiftModifier.value)
+
+        # Bare Escape cancels capture; Escape with modifier errors
+        assert interpret_qt_key(int(Qt.Key.Key_Escape.value), 0).status == "cancel"
+        assert interpret_qt_key(int(Qt.Key.Key_Escape.value), ctrl).status == "error"
+
+        # Pure modifier keys stay in modifier_only mode
+        assert (
+            interpret_qt_key(int(Qt.Key.Key_Control.value), ctrl).status
+            == "modifier_only"
+        )
+        assert (
+            interpret_qt_key(int(Qt.Key.Key_Shift.value), shift).status
+            == "modifier_only"
+        )
+
+        # Linux/Windows: Qt ControlModifier -> ctrl, MetaModifier -> meta
+        res_linux = interpret_qt_key(
+            int(Qt.Key.Key_D.value), ctrl | alt, is_darwin=False
+        )
+        assert res_linux.status == "token"
+        assert res_linux.token == "ctrl+alt+d"
+
+        # macOS: Qt ControlModifier (Cmd) -> meta, MetaModifier (physical Ctrl) -> ctrl
+        res_mac = interpret_qt_key(int(Qt.Key.Key_D.value), meta | alt, is_darwin=True)
+        assert res_mac.status == "token"
+        assert res_mac.token == "ctrl+alt+d"
+        res_mac_q = interpret_qt_key(int(Qt.Key.Key_Q.value), ctrl, is_darwin=True)
+        assert res_mac_q.status == "error"  # Cmd+Q reserved
+
+        # Disallowed bare printable / Undo / Tab
+        assert interpret_qt_key(int(Qt.Key.Key_A.value), 0).status == "error"
+        assert (
+            interpret_qt_key(int(Qt.Key.Key_Z.value), ctrl, is_darwin=False).status
+            == "error"
+        )
+        assert interpret_qt_key(int(Qt.Key.Key_Tab.value), 0).status == "error"
+        assert interpret_qt_key(int(Qt.Key.Key_Backtab.value), shift).status == "error"
+
+    def test_duplicate_detection_and_partial_corrupt_json_fallback(
+        self, tmp_path: Path
+    ) -> None:
+        defaults = KeybindSettings()
+        assert (
+            find_conflicting_action(defaults.as_token_dict(), "toggle_drawing", "f2")
+            == "toggle_ruler"
+        )
+        assert (
+            find_conflicting_action(defaults.as_token_dict(), "toggle_drawing", "f1")
+            is None
+        )
+        assert (
+            find_conflicting_action(defaults.as_token_dict(), "toggle_drawing", "f11")
+            is None
+        )
+
+        with pytest.raises(KeybindValidationError):
+            KeybindSettings(toggle_drawing="f2", toggle_ruler="f2")
+
+        # Unknown keys ignored; invalid single entry falls back to its own default
+        partial = KeybindSettings.from_dict(
+            {
+                "toggle_drawing": "f9",
+                "toggle_ruler": "a",  # disallowed -> falls back to f2
+                "future_action": "f19",  # ignored
+            }
+        )
+        assert partial.toggle_drawing == "f9"
+        assert partial.toggle_ruler == "f2"
+        assert partial.clear_all == "f3"
+
+        # Colliding partial fallback reverts to the full default set F1-F8
+        colliding = KeybindSettings.from_dict(
+            {
+                "toggle_drawing": "f2",
+                "toggle_ruler": "not-valid",  # falls back to f2, colliding!
+            }
+        )
+        assert colliding == KeybindSettings()
+
+        # Non-mapping payload falls back safely
+        assert KeybindSettings.from_dict(["bad"]) == KeybindSettings()
+
+        # Legacy settings.json without "keybinds" loads F1-F8 cleanly
+        settings_path = tmp_path / "settings.json"
+        settings_path.write_text(
+            json.dumps(
+                {"schema_version": 1, "theme": "light", "toolbar_size": "small"}
+            ),
+            encoding="utf-8",
+        )
+        loaded = SettingsStore(config_path=settings_path).load()
+        assert loaded.theme is ThemeMode.LIGHT
+        assert loaded.toolbar_size is ToolbarSize.SMALL
+        assert loaded.keybinds == KeybindSettings()
+
+    def test_listener_chord_normalization_suspend_and_live_update_thread_safety(
+        self,
+    ) -> None:
+        import threading
+
+        # Ctrl+D ASCII control code (\x04) normalizes cleanly to 'd'
+        assert (
+            normalize_pynput_base_key(keyboard.KeyCode.from_char("\x04"), MOD_CTRL)
+            == "d"
+        )
+        assert normalize_pynput_base_key(keyboard.KeyCode.from_vk(0x44), MOD_ALT) == "d"
+        assert (
+            normalize_pynput_base_key(keyboard.KeyCode.from_char("a"), MOD_NONE) == "a"
+        )
+
+        # HotkeyChord requires at least one non-Shift modifier
+        with pytest.raises(ValueError):
+            HotkeyChord(modifiers=MOD_NONE, key="f1")
+        with pytest.raises(ValueError):
+            HotkeyChord(modifiers=MOD_SHIFT, key="d")
+        assert HotkeyChord(modifiers=MOD_CTRL | MOD_META, key="d").format_token() == (
+            "ctrl+meta+d"
+        )
+
+        listener = GlobalHotkeyListener()
+        fired: list[str] = []
+        listener.toggle_drawing_mode_requested.connect(lambda: fired.append("draw"))
+        listener.toggle_ruler_mode_requested.connect(lambda: fired.append("ruler"))
+
+        # Suspend pauses dispatch and clears modifier tracking
+        listener._handle_key_press(keyboard.Key.ctrl_l)
+        listener.set_suspended(True)
+        assert listener.is_suspended is True
+        assert listener._active_modifier_mask == 0
+        listener._handle_key_press(keyboard.Key.f1)
+        assert fired == []
+        listener.set_suspended(False)
+        listener._handle_key_press(keyboard.Key.f1)
+        assert fired == ["draw"]
+
+        # Live swap to chord Ctrl+Alt+D while F1 no longer triggers Draw
+        new_bindings = HotkeyBindings(
+            toggle_drawing=HotkeyChord(modifiers=MOD_CTRL | MOD_ALT, key="d"),
+            toggle_ruler=keyboard.Key.f10,
+        )
+        listener.update_bindings(new_bindings)
+        listener._handle_key_press(keyboard.Key.f1)
+        assert fired == ["draw"]
+
+        listener._handle_key_press(keyboard.Key.ctrl_l)
+        listener._handle_key_press(keyboard.Key.alt_l)
+        listener._handle_key_press(keyboard.KeyCode.from_char("\x04"))
+        listener._handle_key_release(keyboard.Key.ctrl_l)
+        listener._handle_key_release(keyboard.Key.alt_l)
+        assert fired == ["draw", "draw"]
+        assert listener._active_modifier_mask == 0
+
+        # Concurrent update_bindings / set_suspended / key press stress test
+        errors: list[Exception] = []
+
+        def swapper() -> None:
+            try:
+                for idx in range(50):
+                    listener.update_bindings(
+                        HotkeyBindings(
+                            toggle_drawing=keyboard.Key.f9
+                            if idx % 2 == 0
+                            else keyboard.Key.f11
+                        )
+                    )
+                    listener.set_suspended(idx % 3 == 0)
+            except Exception as exc:  # pragma: no cover - failure capture
+                errors.append(exc)
+
+        def presser() -> None:
+            try:
+                for _ in range(100):
+                    listener._handle_key_press(keyboard.Key.f9)
+                    listener._handle_key_press(keyboard.Key.f10)
+                    listener._handle_key_press(keyboard.Key.ctrl_l)
+                    listener._handle_key_release(keyboard.Key.ctrl_l)
+            except Exception as exc:  # pragma: no cover - failure capture
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=swapper),
+            threading.Thread(target=presser),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5.0)
+        assert errors == []
+
+
+# ---------------------------------------------------------------------------
+# 14. Canvas Presets, Schema Validation, Safe Storage & Undo (ADR 1)
+# ---------------------------------------------------------------------------
+
+
+class TestPresetsModelsAndStoreHeadless:
+    """Headless unit tests for ADR 1 schema, security caps, storage, and commands."""
+
+    @staticmethod
+    def _sample_preset(name: str = "Calibration Set") -> Preset:
+        carved_path = QPainterPath()
+        carved_path.setFillRule(Qt.FillRule.OddEvenFill)
+        carved_path.moveTo(10.0, 10.0)
+        carved_path.lineTo(110.0, 10.0)
+        carved_path.cubicTo(120.0, 30.0, 120.0, 70.0, 110.0, 90.0)
+        carved_path.lineTo(10.0, 90.0)
+        carved_path.closeSubpath()
+
+        strokes = (
+            FreehandStroke(
+                points=(QPoint(10, 20), QPoint(40, 50), QPoint(80, 30)),
+                line_width=5,
+            ),
+            StraightLineStroke(QPoint(100, 100), QPoint(200, 100), line_width=4),
+            AxisAlignedRulerStroke(
+                QPoint(50, 200),
+                QPoint(50, 420),
+                is_vertical=True,
+                line_width=6,
+            ),
+            FullscreenCrosshairStroke(
+                center_point=QPoint(320, 240),
+                line_width=12,
+                screen_bounds=QRect(0, 0, 1920, 1080),
+            ),
+            FullscreenCrosshairStroke(
+                center_point=QPoint(100, 100),
+                line_width=2,
+                screen_bounds=None,
+            ),
+            CrosshairSegmentStroke(
+                start_point=QPoint(0, 240),
+                end_point=QPoint(180, 240),
+                line_width=8,
+                screen_bounds=QRect(0, 0, 1920, 1080),
+            ),
+            CarvedStroke(
+                fill_path=carved_path,
+                style_kind=StrokeStyleKind.RULER,
+                line_width=24,
+                screen_bounds=QRect(0, 0, 1920, 1080),
+            ),
+        )
+        return build_preset_from_canvas(
+            name=name,
+            strokes=strokes,
+            canvas_reference=CanvasReference(
+                width=1920,
+                height=1080,
+                virtual_origin_x=-1920,
+                virtual_origin_y=0,
+                primary_device_pixel_ratio=2.0,
+            ),
+            tool_config=ToolConfig(
+                eraser_radius=24.0,
+                crosshair_opacity=65,
+                section_eraser_radius=18.5,
+                pen_line_width=7,
+                ruler_line_width=9,
+            ),
+        )
+
+    def test_round_trip_all_six_stroke_models_and_tool_config(self) -> None:
+        preset = self._sample_preset("  My   Preset  ")
+        assert preset.name == "My Preset"
+        raw_dict = preset.to_dict()
+        # FreehandStroke must never serialize Qt painter_path directly
+        assert "painter_path" not in raw_dict["strokes"][0]
+        # Unknown future keys in tool_config are tolerated safely
+        raw_dict["tool_config"]["future_pen_rgba"] = [255, 0, 0, 255]
+
+        parsed = Preset.from_dict(json.loads(json.dumps(raw_dict)))
+        assert parsed.schema_version == PRESET_SCHEMA_VERSION == 1
+        assert parsed.name == "My Preset"
+        assert parsed.canvas_reference == preset.canvas_reference
+        assert parsed.tool_config == preset.tool_config
+        assert len(parsed.strokes) == 7
+
+        fh = parsed.strokes[0]
+        assert isinstance(fh, FreehandStroke)
+        assert fh.points == (QPoint(10, 20), QPoint(40, 50), QPoint(80, 30))
+        assert fh.line_width == 5
+        assert not fh.painter_path.isEmpty()
+
+        assert parsed.strokes[1] == preset.strokes[1]
+        assert parsed.strokes[2] == preset.strokes[2]
+        assert parsed.strokes[3] == preset.strokes[3]
+        assert parsed.strokes[4] == preset.strokes[4]
+        assert parsed.strokes[5] == preset.strokes[5]
+
+        carved = parsed.strokes[6]
+        assert isinstance(carved, CarvedStroke)
+        assert carved.style_kind is StrokeStyleKind.RULER
+        assert carved.line_width == 24
+        assert carved.screen_bounds == QRect(0, 0, 1920, 1080)
+        assert carved.fill_path.fillRule() == Qt.FillRule.OddEvenFill
+        assert not carved.fill_path.isEmpty()
+
+    def test_slot_bounds_fixed_filenames_and_lazy_directory_creation(
+        self, tmp_path: Path
+    ) -> None:
+        for invalid in (0, 11, -1, True, False, "1", 1.0):
+            with pytest.raises(PresetValidationError):
+                validate_slot_index(invalid)  # type: ignore[arg-type]
+
+        assert format_slot_filename(1) == "slot_01.ospr.json"
+        assert format_slot_filename(10) == "slot_10.ospr.json"
+
+        presets_dir = tmp_path / "OSPR" / "presets"
+        store = PresetStore(presets_dir=presets_dir)
+        manager = PresetManager(store=store)
+        assert not presets_dir.exists()
+        assert len(manager.list_summaries()) == 10
+        assert all(not s.is_occupied for s in manager.list_summaries())
+        assert not presets_dir.exists()
+
+        preset = self._sample_preset("Loadout 1")
+        saved = manager.save_slot(1, preset)
+        assert presets_dir.is_dir()
+        assert (presets_dir / "slot_01.ospr.json").is_file()
+        assert list(presets_dir.glob("*.tmp")) == []
+
+        # Rename preserves strokes and updates name atomically
+        renamed = manager.rename_slot(1, "Renamed Loadout")
+        assert renamed.name == "Renamed Loadout"
+        assert renamed.created_at == saved.created_at
+        assert manager.get_slot(1) == renamed
+
+        # Export & import round-trip
+        export_path = tmp_path / "exports" / "shared.ospr.json"
+        manager.export_slot(1, export_path)
+        assert export_path.is_file()
+        imported = manager.import_file(export_path, target_slot=10)
+        assert imported.name == "Renamed Loadout"
+        assert (presets_dir / "slot_10.ospr.json").is_file()
+
+        # Delete slot removes file cleanly
+        assert manager.clear_slot(1) is True
+        assert not (presets_dir / "slot_01.ospr.json").exists()
+        assert manager.get_slot(1) is None
+
+    def test_strict_validation_rejects_malformed_oversized_and_non_finite_payloads(
+        self, tmp_path: Path
+    ) -> None:
+        base = self._sample_preset().to_dict()
+        store = PresetStore(presets_dir=tmp_path / "presets")
+
+        # Oversized file (> 5 MiB)
+        big_file = tmp_path / "huge.ospr.json"
+        big_file.write_bytes(b" " * (MAX_PRESET_FILE_BYTES + 1))
+        with pytest.raises(PresetValidationError, match="5 MiB"):
+            store.import_preset(big_file)
+
+        # Malformed JSON & NaN/Infinity constants
+        bad_json = tmp_path / "bad.ospr.json"
+        bad_json.write_text('{"schema_version": 1, broken', encoding="utf-8")
+        with pytest.raises(PresetValidationError):
+            store.import_preset(bad_json)
+
+        nan_json = tmp_path / "nan.ospr.json"
+        nan_json.write_text(json.dumps(base).replace("24.0", "NaN"), encoding="utf-8")
+        with pytest.raises(PresetValidationError, match="Non-finite"):
+            store.import_preset(nan_json)
+
+        # Unsupported schema_version
+        bad_ver = dict(base, schema_version=2)
+        with pytest.raises(PresetValidationError, match="schema_version"):
+            Preset.from_dict(bad_ver)
+
+        # Name bounds
+        with pytest.raises(PresetValidationError):
+            normalize_preset_name("   ")
+        with pytest.raises(PresetValidationError):
+            normalize_preset_name("x" * 65)
+
+        # Wrong primitive types (bool as int, float coord)
+        bad_bool = dict(base, schema_version=True)
+        with pytest.raises(PresetValidationError):
+            Preset.from_dict(bad_bool)
+
+        bad_stroke = dict(
+            base,
+            strokes=[{"type": "straight_line", "start": [1.5, 2], "end": [3, 4]}],
+        )
+        with pytest.raises(PresetValidationError):
+            Preset.from_dict(bad_stroke)
+
+        # Empty screen_bounds rejected
+        bad_bounds = dict(
+            base,
+            strokes=[
+                {
+                    "type": "fullscreen_crosshair",
+                    "center": [10, 10],
+                    "screen_bounds": [0, 0, 0, 100],
+                }
+            ],
+        )
+        with pytest.raises(PresetValidationError):
+            Preset.from_dict(bad_bounds)
+
+        # Excessive stroke count (> 10,000) and excessive point count (> 100,000)
+        too_many_strokes = dict(
+            base,
+            strokes=[
+                {"type": "fullscreen_crosshair", "center": [1, 1]}
+                for _ in range(MAX_PRESET_STROKES + 1)
+            ],
+        )
+        with pytest.raises(PresetValidationError, match="10000"):
+            Preset.from_dict(too_many_strokes)
+
+        too_many_points = dict(
+            base,
+            strokes=[
+                {
+                    "type": "freehand",
+                    "points": [[i, i] for i in range(MAX_PRESET_POINTS + 1)],
+                }
+            ],
+        )
+        with pytest.raises(PresetValidationError, match="100000"):
+            Preset.from_dict(too_many_points)
+
+        # EraserTool.set_radius validation
+        history = UndoRedoHistory()
+        eraser = EraserTool(history=history)
+        eraser.set_radius(32.5)
+        assert eraser.radius == 32.5
+        for bad_radius in (0.0, -5.0, math.nan, math.inf):
+            with pytest.raises(ValueError):
+                eraser.set_radius(bad_radius)
+
+        # ReplaceStrokesCommand exact undo/redo snapshot restoration
+        s1 = StraightLineStroke(QPoint(0, 0), QPoint(10, 10))
+        s2 = StraightLineStroke(QPoint(20, 20), QPoint(30, 30))
+        s3 = AxisAlignedRulerStroke(QPoint(0, 5), QPoint(100, 5), is_vertical=False)
+        history.add_stroke(s1)
+        cmd = history.replace_strokes(history.strokes, (s2, s3))
+        assert cmd is not None
+        assert history.strokes == (s2, s3)
+        history.undo()
+        assert history.strokes == (s1,)
+        history.redo()
+        assert history.strokes == (s2, s3)
+
+    def test_presets_package_forbids_disallowed_apis(self) -> None:
+        presets_dir = Path(__file__).resolve().parent.parent / "ospr" / "presets"
+        forbidden_names = {
+            "QSettings",
+            "QWebEngineView",
+            "winreg",
+            "pickle",
+            "marshal",
+            "yaml",
+            "urllib",
+            "requests",
+            "httpx",
+            "socket",
+            "subprocess",
+            "eval",
+            "exec",
+        }
+        for py_file in presets_dir.glob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        assert alias.name.split(".")[0] not in forbidden_names, (
+                            f"Forbidden import {alias.name} in {py_file.name}"
+                        )
+                elif isinstance(node, ast.ImportFrom):
+                    if node.module:
+                        assert node.module.split(".")[0] not in forbidden_names, (
+                            f"Forbidden import from {node.module} in {py_file.name}"
+                        )
+                    for alias in node.names:
+                        assert alias.name not in forbidden_names, (
+                            f"Forbidden symbol {alias.name} in {py_file.name}"
+                        )
+                elif isinstance(node, ast.Name):
+                    assert node.id not in forbidden_names, (
+                        f"Forbidden name {node.id} in {py_file.name}"
+                    )

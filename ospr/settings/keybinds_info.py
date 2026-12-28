@@ -1,4 +1,4 @@
-"""Complete read-only reference of currently implemented OSPR keybinds and controls."""
+"""Complete reference of OSPR global hotkeys (ADR 17) and read-only local controls."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from pynput import keyboard
 
-from ospr.hotkeys.global_hotkey_listener import HotkeyBindings
+from ospr.hotkeys.global_hotkey_listener import HotkeyBindings, HotkeyChord, HotkeyValue
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,15 +27,19 @@ class KeybindGroup:
     entries: tuple[KeybindEntry, ...]
 
 
-KEYBINDS_READ_ONLY_NOTE: str = (
-    "Keybinds are currently fixed (read-only). By design, Undo and Redo have no "
-    "keyboard shortcuts (Ctrl+Z / Ctrl+Y are intentionally unbound) and Settings "
+KEYBINDS_CUSTOMIZABLE_NOTE: str = (
+    "Click any Global Hotkey button below to record a new binding (F1–F20 or a "
+    "Ctrl/Alt/Meta chord). Press Escape to cancel recording. By design, Undo and Redo "
+    "have no keyboard shortcuts (Ctrl+Z / Ctrl+Y are strictly unbound) and Settings "
     "has no global hotkey so OSPR never conflicts with underlying applications."
 )
+KEYBINDS_READ_ONLY_NOTE: str = KEYBINDS_CUSTOMIZABLE_NOTE
 
 
-def format_hotkey_key(key: keyboard.Key | keyboard.KeyCode) -> str:
-    """Format a ``pynput`` key enum/keycode into a concise human-readable label."""
+def format_hotkey_key(key: HotkeyValue | keyboard.KeyCode) -> str:
+    """Format a ``pynput`` key enum, ``HotkeyChord``, or keycode for UI display."""
+    if isinstance(key, HotkeyChord):
+        return key.format_label()
     if isinstance(key, keyboard.Key):
         name: str = key.name or str(key)
         if len(name) >= 2 and name[0] == "f" and name[1:].isdigit():
@@ -249,6 +253,11 @@ def build_keybind_groups(
                 shortcut="Escape",
                 scope="Right-Click Flyout",
                 action="Dismiss the currently open tool context flyout (or click outside)",
+            ),
+            KeybindEntry(
+                shortcut="1–9 / 0",
+                scope="Presets Panel (focused)",
+                action="Quick-load Slot 1–9 (or Slot 10 with 0) locally without global hooks",
             ),
         ),
     )

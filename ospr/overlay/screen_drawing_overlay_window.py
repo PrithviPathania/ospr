@@ -8,6 +8,7 @@ import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import Enum
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import (
@@ -55,6 +56,9 @@ from ospr.tools.section_eraser_tool import (
     SectionEraserTool,
 )
 from ospr.tools.stroke_size_control import StrokeSizeController
+
+if TYPE_CHECKING:
+    from ospr.presets.models import CanvasReference, Preset, ToolConfig
 
 _GWL_EXSTYLE: int = -20
 _WS_EX_TRANSPARENT: int = 0x00000020
@@ -977,6 +981,68 @@ class ScreenDrawingOverlayWindow(QWidget):
             return
         self._emit_history_state()
         self._repaint_strokes(command.affected_strokes)
+
+    def get_canvas_reference(self) -> CanvasReference:
+        """Capture current overlay dimensions, virtual origin, and primary DPR (ADR 1)."""
+        from ospr.presets.models import CanvasReference
+
+        primary: QScreen | None = QApplication.primaryScreen()
+        dpr: float = (
+            float(primary.devicePixelRatio())
+            if primary is not None
+            else float(self.devicePixelRatioF())
+        )
+        if dpr <= 0.0:
+            dpr = 1.0
+        return CanvasReference(
+            width=max(1, self.width()),
+            height=max(1, self.height()),
+            virtual_origin_x=self.x(),
+            virtual_origin_y=self.y(),
+            primary_device_pixel_ratio=dpr,
+        )
+
+    def get_tool_config(self) -> ToolConfig:
+        """Capture active tool parameters for saving inside a preset (ADR 1)."""
+        from ospr.presets.models import ToolConfig
+
+        return ToolConfig(
+            eraser_radius=self._eraser_tool.radius,
+            crosshair_opacity=self._crosshair_opacity,
+            section_eraser_radius=self._section_eraser_tool.radius,
+            pen_line_width=self._pen_size_controller.line_width,
+            ruler_line_width=self._ruler_tool.line_width,
+        )
+
+    def apply_preset(self, preset: Preset) -> ReplaceStrokesCommand | None:
+        """Hot-load ``preset`` undoably via ``ReplaceStrokesCommand`` and apply tool_config.
+
+        Cancels any active gesture, clears tool previews, pushes the stroke swap
+        through ``UndoRedoHistory``, applies ``tool_config``, and triggers a full
+        overlay repaint.
+        """
+        self._cancel_active_gesture()
+        self._crosshair_tool.clear_preview()
+        self._eraser_tool.clear_preview()
+        self._section_eraser_tool.clear_preview()
+        self._pen_size_controller.clear_preview()
+
+        before_strokes: tuple[Stroke, ...] = self._history.strokes
+        command: ReplaceStrokesCommand | None = self._history.replace_strokes(
+            before_strokes,
+            preset.strokes,
+        )
+        if command is not None:
+            self._emit_history_state()
+
+        cfg = preset.tool_config
+        self._eraser_tool.set_radius(cfg.eraser_radius)
+        self.set_crosshair_opacity(cfg.crosshair_opacity)
+        self.set_section_eraser_radius(cfg.section_eraser_radius)
+        self.set_pen_line_width(cfg.pen_line_width)
+        self.set_ruler_line_width(cfg.ruler_line_width)
+        self.update()
+        return command
 
     def _emit_history_state(self) -> None:
         """Notify listeners of current undo and redo availability."""

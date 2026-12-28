@@ -161,10 +161,7 @@ def format_config_dir_display(config_dir: Path | None) -> str:
     return str(config_dir)
 
 
-def build_privacy_and_pipa_text(config_dir: Path | None) -> str:
-    """Build the plain-language Privacy & PIPA disclosure for currently shipped features."""
-    config_display: str = format_config_dir_display(config_dir)
-    return f"""1. No Personal Information Collection or Network Transmission
+_PRIVACY_AND_PIPA_TEMPLATE: str = """1. No Personal Information Collection or Network Transmission
 -------------------------------------------------------------
 OSPR is strictly offline. It collects no personal information, includes zero
 telemetry or analytics, performs no automatic update checks, and makes zero
@@ -175,9 +172,18 @@ URL to your operating system's default browser.
 2. Operating System Input & Screen Scope
 ----------------------------------------
 • Global Hotkeys (pynput): GlobalHotkeyListener listens for keyboard events
-  solely to match the eight configured function keys (F1–F8). All other key
-  presses are immediately discarded without storing, buffering, caching, or
-  logging them. Undo and Redo (Ctrl+Z / Ctrl+Y) are never intercepted.
+  solely to match the eight configured global actions (defaults: F1–F8;
+  user-configurable in Settings -> Keybinds strictly across F1–F20 or
+  validated non-Shift modifier chords with Ctrl/Alt/Meta). Only active modifier
+  flags are tracked in a bounded integer bitmask cleared on release, capture
+  suspension, rebinding, and exit. All other key presses are immediately
+  discarded without storing, buffering, caching, or logging them. Undo and Redo
+  (Ctrl+Z / Ctrl+Y) and Settings/Presets have no global hotkeys.
+• Local Keybind Recording & Presets Panel Focus: Keybind recording uses Qt's
+  local QWidget.keyPressEvent only while you click a recorder button in
+  Settings -> Keybinds (temporarily suspending global hotkeys). While the
+  Presets panel itself has Qt focus, keys 1–9 and 0 locally hot-load slots
+  without involving pynput.
 • Local Canvas & Popup Controls: While the overlay is in Interactive mode,
   Qt inspects only Shift (Draw 45° snapping and Ruler vertical orientation),
   Ctrl / Meta + Scroll (Crosshair line scaling), mouse wheel scroll without
@@ -185,22 +191,31 @@ URL to your operating system's default browser.
   and Escape (canceling a live resize drag or dismissing an open right-click
   flyout menu).
 • Zero Screen Capture: OSPR does not capture, record, read, or store pixels
-  from your desktop or underlying applications.
+  from your desktop or underlying applications. Preset slot thumbnails are
+  rendered exclusively in RAM from OSPR's own vector stroke models.
 
 3. Local Storage, Retention & User Control
 ------------------------------------------
-• Local Preferences: Application preferences are saved solely on your local
-  device in UTF-8 JSON format (settings.json, capped at 256 KiB and written
-  atomically) inside:
+• Local Preferences & Keybinds: Application preferences and user-configured
+  global keybind tokens are saved solely on your local device in UTF-8 JSON
+  format (settings.json, capped at 256 KiB and written atomically) inside:
     {config_display}
   This directory is created lazily only when a preference is explicitly saved.
   OSPR never writes to the Windows Registry (winreg) or QSettings.
-• Volatile Canvas State: Drawn strokes, crosshair opacity, stroke sizes,
-  section eraser radius, and marking visibility toggles exist strictly in
-  volatile memory for the active session and are discarded when OSPR exits.
+• Optional Canvas Preset Slots & Export/Import: When you explicitly save a
+  preset slot (Slots 1–10), OSPR writes bounded UTF-8 JSON files (5 MiB cap,
+  max 10,000 strokes / 100,000 points, written atomically with fixed filenames
+  slot_01.ospr.json–slot_10.ospr.json) inside:
+    {config_display}/presets
+  This subfolder is created lazily only on your first explicit save. Manual
+  .ospr.json export and import occur strictly at file paths you choose via
+  the file dialog.
+• Volatile Session State: Unsaved canvas strokes and per-category marking
+  visibility toggles exist strictly in volatile memory for the active session
+  and are discarded when OSPR exits.
 • Access & Deletion: You retain complete control over all local OSPR data and
-  may inspect, back up, or delete settings.json (or the entire OSPR config
-  folder) at any time.
+  may inspect, back up, or delete settings.json, individual slot files, or
+  the entire OSPR config folder at any time.
 
 4. Third-Party Disclosure
 -------------------------
@@ -209,7 +224,7 @@ None. Zero data leaves your device.
 5. Privacy Inquiries
 --------------------
 For privacy questions or PIPA-related inquiries, contact the project maintainer:
-  {PRIVACY_CONTACT}
+  {privacy_contact}
 
 6. Non-Legal-Advice Disclaimer
 ------------------------------
@@ -220,3 +235,12 @@ OSPR must verify jurisdiction-specific regulatory obligations (such as Alberta
 PIPA, British Columbia PIPA, federal PIPEDA, GDPR, or CCPA) with qualified
 legal counsel.
 """
+
+
+def build_privacy_and_pipa_text(config_dir: Path | None) -> str:
+    """Build the plain-language Privacy & PIPA disclosure for currently shipped features."""
+    config_display: str = format_config_dir_display(config_dir)
+    return _PRIVACY_AND_PIPA_TEMPLATE.format(
+        config_display=config_display,
+        privacy_contact=PRIVACY_CONTACT,
+    )
