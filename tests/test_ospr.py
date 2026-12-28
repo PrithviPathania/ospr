@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import sys
 import tempfile
 import threading
 import unittest
@@ -34,7 +35,13 @@ from ospr.history import (
     EraseStrokesCommand,
     UndoRedoHistory,
 )
-from ospr.hotkeys import GlobalHotkeyListener, HotkeyBindings
+from ospr.hotkeys import (
+    MOD_ALT,
+    MOD_CTRL,
+    GlobalHotkeyListener,
+    HotkeyBindings,
+    HotkeyChord,
+)
 from ospr.models import (
     AxisAlignedRulerStroke,
     CrosshairSegmentStroke,
@@ -48,6 +55,15 @@ from ospr.overlay import (
     OverlayMode,
     ScreenDrawingOverlayWindow,
 )
+from ospr.presets import (
+    CanvasReference,
+    Preset,
+    PresetManager,
+    PresetsPanelWindow,
+    PresetStore,
+    ToolConfig,
+    build_preset_from_canvas,
+)
 from ospr.settings import (
     DARK_PALETTE,
     HOME_PAGE_URL,
@@ -56,6 +72,7 @@ from ospr.settings import (
     TOOLBAR_SIZE_ORDER,
     AboutTab,
     AppSettings,
+    KeybindSettings,
     SettingsDialog,
     SettingsManager,
     SettingsStore,
@@ -83,9 +100,12 @@ pytestmark = pytest.mark.gui
 class _FakeDaemonListener(threading.Thread):
     """Test double mimicking pynput.keyboard.Listener as a threading.Thread."""
 
-    def __init__(self, on_press: Any = None, **_kwargs: Any) -> None:
+    def __init__(
+        self, on_press: Any = None, on_release: Any = None, **_kwargs: Any
+    ) -> None:
         super().__init__(daemon=False)
         self.on_press = on_press
+        self.on_release = on_release
         self._stop_event = threading.Event()
         self.stopped = False
 
@@ -99,6 +119,14 @@ class _FakeDaemonListener(threading.Thread):
     def simulate_key_from_thread(self, key: Any) -> None:
         """Invoke the on_press callback from a separate background daemon thread."""
         worker = threading.Thread(target=self.on_press, args=(key,), daemon=True)
+        worker.start()
+        worker.join(timeout=1.0)
+
+    def simulate_key_release_from_thread(self, key: Any) -> None:
+        """Invoke the on_release callback from a separate background daemon thread."""
+        if self.on_release is None:
+            return
+        worker = threading.Thread(target=self.on_release, args=(key,), daemon=True)
         worker.start()
         worker.join(timeout=1.0)
 
@@ -921,7 +949,7 @@ class TestAppIntegrationAndStrictConstraints(OsprTestCase):
 class TestFloatingToolbarSvgIcons(OsprTestCase):
     """Tests for SVG toolbar icons, transparency, sizing, accessibility, and dragging."""
 
-    def test_all_thirteen_svg_assets_resolve_and_render_transparently(self) -> None:
+    def test_all_fourteen_svg_assets_resolve_and_render_transparently(self) -> None:
         expected_svgs: tuple[str, ...] = (
             "dotsDragHandle.svg",
             "pointer.svg",
@@ -935,6 +963,7 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
             "undo.svg",
             "redo.svg",
             "clear.svg",
+            "presets.svg",
             "settings.svg",
         )
         assets_dir = files("ospr").joinpath("assets")
@@ -990,7 +1019,7 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
         handle_image = handle_pixmap.toImage()
         self.assertEqual(handle_image.pixelColor(0, 0).alpha(), 0)
 
-        # All 11 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
+        # All 12 toolbar buttons have SVG icons, empty text, 46x46 size, and labels
         expected_buttons = (
             (toolbar.standby_button, "Pointer / Standby", "Standby"),
             (toolbar.draw_button, "Draw", "F1"),
@@ -1002,6 +1031,7 @@ class TestFloatingToolbarSvgIcons(OsprTestCase):
             (toolbar.undo_button, "Undo", "Undo"),
             (toolbar.redo_button, "Redo", "Redo"),
             (toolbar.clear_all_button, "Clear All", "F3"),
+            (toolbar.presets_button, "Presets", "Presets"),
             (toolbar.settings_button, "Settings", "Settings"),
         )
         for button, accessible_name, tooltip_fragment in expected_buttons:
@@ -2581,6 +2611,9 @@ class TestSettingsDialogAndAboutIntegration(OsprTestCase):
         ]
         self.assertEqual(len(hlines), 2)
         self.assertGreater(btn.y(), hlines[1].y())
+        self.assertGreater(toolbar.presets_button.y(), hlines[1].y())
+        self.assertGreater(btn.y(), toolbar.presets_button.y())
+        self.assertFalse(toolbar.presets_button.isCheckable())
         self.assertGreater(hlines[1].y(), toolbar.clear_all_button.y())
 
         # GlobalHotkeyListener remains strictly limited to the 8 F1-F8 keys
@@ -2745,11 +2778,13 @@ class TestSettingsDialogAndAboutIntegration(OsprTestCase):
         )
         self.assertGreater(non_transparent, 150)
 
-        # Verify Home Page and Corresponding Source links are visible, selectable,
+        # Verify Home Page and Source Code links are visible, selectable,
         # and only invoke QDesktopServices.openUrl on explicit user activation
         self.assertIn("Home Page", about_tab.home_page_label.text())
         self.assertIn(HOME_PAGE_URL, about_tab.home_page_label.text())
         self.assertFalse(about_tab.home_page_label.openExternalLinks())
+        self.assertIn("Source Code", about_tab.source_link_label.text())
+        self.assertNotIn("Corresponding Source", about_tab.source_link_label.text())
         self.assertIn(SOURCE_REPOSITORY_URL, about_tab.source_link_label.text())
 
         with patch.object(
@@ -2765,6 +2800,10 @@ class TestSettingsDialogAndAboutIntegration(OsprTestCase):
         # Verify all 4 About sub-tabs and their contents
         self.assertEqual(about_tab.sub_tabs.count(), 4)
         self.assertIn("ABSOLUTELY NO WARRANTY", about_tab.legal_notice_label.text())
+        self.assertIn("Sections 15–16", about_tab.legal_notice_label.text())
+        self.assertNotIn("§", about_tab.legal_notice_label.text())
+        self.assertIn("Source Code", about_tab.legal_notice_label.text())
+        self.assertNotIn("Corresponding Source", about_tab.legal_notice_label.text())
         self.assertIn(HOME_PAGE_URL, about_tab.legal_notice_label.text())
         self.assertIn(
             "GNU GENERAL PUBLIC LICENSE", about_tab.license_text_edit.toPlainText()
@@ -3151,8 +3190,9 @@ class TestThemeAndToolbarSizeIntegration(OsprTestCase):
         toolbar.show()
         self.qt_app.processEvents()
 
-        # Simulate a constrained 720p logical-height display (availableGeometry = 680 px)
-        short_bounds = QRect(0, 0, 1280, 680)
+        # Simulate a constrained 720p logical-height display (availableGeometry = 720 px)
+        # where Medium (674 px) fits (<= 704 px) while Large/Extra Large step down.
+        short_bounds = QRect(0, 0, 1280, 720)
         with patch.object(
             toolbar, "_available_bounds_for_screen", return_value=short_bounds
         ):
@@ -3320,6 +3360,539 @@ class TestThemeAndToolbarSizeIntegration(OsprTestCase):
         self.assertEqual(app.settings_manager.settings, AppSettings())
         self.assertEqual(dialog.toolbar_size_slider.value(), 100)
         self.assertEqual(toolbar.effective_scale_percent, 100)
+
+
+class TestConfigurableKeybindsIntegration(OsprTestCase):
+    """GUI & integration tests for ADR 17 user-configurable global hotkeys."""
+
+    def _create_app(
+        self,
+        *,
+        settings_manager: SettingsManager | None = None,
+    ) -> tuple[OsprApplication, list[_FakeDaemonListener], Path]:
+        fake_listeners: list[_FakeDaemonListener] = []
+
+        def factory(**kw: Any) -> _FakeDaemonListener:
+            listener = _FakeDaemonListener(**kw)
+            fake_listeners.append(listener)
+            return listener
+
+        hotkey_listener = GlobalHotkeyListener(listener_factory=factory)
+        if settings_manager is None:
+            settings_manager, config_dir = self._create_isolated_settings_manager()
+        else:
+            assert settings_manager.config_dir is not None
+            config_dir = settings_manager.config_dir
+        app = OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+        )
+        self.addCleanup(app._close_presets_panel)
+        self.addCleanup(app._close_settings_dialog)
+        self.addCleanup(app.floating_toolbar_window.close)
+        self.addCleanup(app.screen_drawing_overlay_window.close)
+        return app, fake_listeners, config_dir
+
+    def test_recorder_suspends_listener_handles_escape_conflicts_and_live_sync(
+        self,
+    ) -> None:
+        app, fake_listeners, config_dir = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        app.global_hotkey_listener.start()
+        self.addCleanup(app.global_hotkey_listener.stop)
+        thread = fake_listeners[0]
+
+        dialog = app.open_settings_dialog()
+        dialog.tab_widget.setCurrentWidget(dialog.keybinds_tab)
+        self.qt_app.processEvents()
+        tab = dialog.keybinds_tab
+
+        # Clicking recorder suspends GlobalHotkeyListener so F1 does not activate Draw
+        draw_rec = tab.recorder_buttons["toggle_drawing"]
+        draw_rec.click()
+        self.assertTrue(app.global_hotkey_listener.is_suspended)
+
+        # Switching straight from Draw recorder to Ruler recorder stays suspended
+        ruler_rec = tab.recorder_buttons["toggle_ruler"]
+        ruler_rec.click()
+        self.assertTrue(app.global_hotkey_listener.is_suspended)
+        self.assertFalse(draw_rec.isChecked())
+        self.assertTrue(ruler_rec.isChecked())
+
+        # Pressing Escape cancels capture without closing SettingsDialog and resumes
+        ruler_rec.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress,
+                Qt.Key.Key_Escape,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.qt_app.processEvents()
+        self.assertFalse(app.global_hotkey_listener.is_suspended)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(ruler_rec.text(), "F2")
+
+        # Attempting to bind F1 (already assigned to Draw) shows conflict & never steals
+        ruler_rec.click()
+        ruler_rec.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress,
+                Qt.Key.Key_F1,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.qt_app.processEvents()
+        self.assertFalse(app.global_hotkey_listener.is_suspended)
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+        self.assertTrue(dialog.isVisible())
+        self.assertTrue(tab.validation_message_label.isVisible())
+        self.assertIn("Toggle Draw Mode", tab.validation_message_label.text())
+        self.assertEqual(ruler_rec.text(), "F2")
+        self.assertEqual(draw_rec.text(), "F1")
+
+        # Disallowed bare printable / Ctrl+Z / Tab show inline errors cleanly
+        for key_code, mods in (
+            (Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier),
+            (Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier),
+            (Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier),
+        ):
+            draw_rec.click()
+            self.assertTrue(app.global_hotkey_listener.is_suspended)
+            draw_rec.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key_code, mods))
+            self.qt_app.processEvents()
+            self.assertFalse(app.global_hotkey_listener.is_suspended)
+            self.assertTrue(tab.validation_message_label.isVisible())
+            self.assertEqual(draw_rec.text(), "F1")
+
+        # Valid rebind: Draw -> F9, Hide Pen -> F10, Hide All -> F11
+        for action, qt_key in (
+            ("toggle_drawing", Qt.Key.Key_F9),
+            ("toggle_hide_pen", Qt.Key.Key_F10),
+            ("toggle_hide_all", Qt.Key.Key_F11),
+        ):
+            rec = tab.recorder_buttons[action]
+            rec.click()
+            self.assertTrue(app.global_hotkey_listener.is_suspended)
+            rec.keyPressEvent(
+                QKeyEvent(
+                    QEvent.Type.KeyPress,
+                    qt_key,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+            )
+            self.qt_app.processEvents()
+            self.assertFalse(app.global_hotkey_listener.is_suspended)
+
+        # Tooltips and ToolContextPopup labels synchronized live
+        self.assertIn("F9", toolbar.draw_button.toolTip())
+        self.assertIn("F11", toolbar.hide_all_button.toolTip())
+        self.assertEqual(
+            toolbar.draw_context_popup.hide_checkbox.text(), "Hide Pen (F10)"
+        )
+        self.assertEqual(
+            toolbar.crosshair_context_popup.all_hidden_note_label.text(),
+            "All markings hidden (F11)",
+        )
+
+        # Old F1 ignored; new F9 triggers Draw from daemon thread
+        thread.simulate_key_from_thread(keyboard.Key.f1)
+        self.qt_app.processEvents()
+        self.assertIsNone(toolbar.active_tool)
+        thread.simulate_key_from_thread(keyboard.Key.f9)
+        self.qt_app.processEvents()
+        self.assertEqual(toolbar.active_tool, ToolType.DRAW)
+        thread.simulate_key_from_thread(keyboard.Key.f9)
+        self.qt_app.processEvents()
+        self.assertIsNone(toolbar.active_tool)
+
+        # Chord binding Ctrl+Alt+D triggers Draw live (on macOS, Qt maps physical
+        # Control to MetaModifier while Command maps to ControlModifier)
+        ctrl_mod = (
+            Qt.KeyboardModifier.MetaModifier
+            if sys.platform == "darwin"
+            else Qt.KeyboardModifier.ControlModifier
+        )
+        draw_rec.click()
+        draw_rec.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress,
+                Qt.Key.Key_D,
+                ctrl_mod | Qt.KeyboardModifier.AltModifier,
+            )
+        )
+        self.qt_app.processEvents()
+        self.assertEqual(
+            app.global_hotkey_listener.bindings.toggle_drawing,
+            HotkeyChord(modifiers=MOD_CTRL | MOD_ALT, key="d"),
+        )
+        thread.simulate_key_from_thread(keyboard.Key.ctrl_l)
+        thread.simulate_key_from_thread(keyboard.Key.alt_l)
+        thread.simulate_key_from_thread(keyboard.KeyCode.from_char("\x04"))
+        thread.simulate_key_release_from_thread(keyboard.Key.ctrl_l)
+        thread.simulate_key_release_from_thread(keyboard.Key.alt_l)
+        self.qt_app.processEvents()
+        self.assertEqual(toolbar.active_tool, ToolType.DRAW)
+        toolbar.select_tool(None)
+
+        # Closing SettingsDialog while recording resumes GlobalHotkeyListener
+        dialog = app.open_settings_dialog()
+        dialog.tab_widget.setCurrentWidget(dialog.keybinds_tab)
+        dialog.keybinds_tab.recorder_buttons["clear_all"].click()
+        self.assertTrue(app.global_hotkey_listener.is_suspended)
+        dialog.close()
+        self.qt_app.processEvents()
+        self.assertFalse(app.global_hotkey_listener.is_suspended)
+
+        # Restart persistence: fresh app loads saved custom bindings from settings.json
+        restarted_store = SettingsStore(config_path=config_dir / "settings.json")
+        restarted_mgr = SettingsManager(store=restarted_store)
+        restarted_app, _, _ = self._create_app(settings_manager=restarted_mgr)
+        self.assertEqual(
+            restarted_app.global_hotkey_listener.bindings.toggle_hide_pen,
+            keyboard.Key.f10,
+        )
+        self.assertIn(
+            "Ctrl+Alt+D", restarted_app.floating_toolbar_window.draw_button.toolTip()
+        )
+
+        # Reset Keybinds to Defaults preserves saved preset slot and UndoRedoHistory
+        presets_dir = config_dir / "presets"
+        presets_dir.mkdir(parents=True, exist_ok=True)
+        sentinel_slot = presets_dir / "slot_01.ospr.json"
+        sentinel_slot.write_text("{}", encoding="utf-8")
+        app.history.add_stroke(StraightLineStroke(QPoint(0, 0), QPoint(50, 50)))
+
+        dialog = app.open_settings_dialog()
+        dialog.tab_widget.setCurrentWidget(dialog.keybinds_tab)
+        dialog.keybinds_tab.reset_action_buttons["toggle_hide_pen"].click()
+        self.qt_app.processEvents()
+        self.assertEqual(
+            app.global_hotkey_listener.bindings.toggle_hide_pen, keyboard.Key.f6
+        )
+
+        dialog.keybinds_tab.reset_keybinds_button.click()
+        self.qt_app.processEvents()
+        self.assertEqual(app.settings_manager.settings.keybinds, KeybindSettings())
+        self.assertEqual(app.global_hotkey_listener.bindings, HotkeyBindings())
+        self.assertIn("F1", toolbar.draw_button.toolTip())
+        self.assertEqual(
+            toolbar.draw_context_popup.hide_checkbox.text(), "Hide Pen (F6)"
+        )
+        self.assertTrue(sentinel_slot.is_file())
+        self.assertEqual(len(app.history.strokes), 1)
+        self.assertTrue(app.history.can_undo)
+
+
+class TestPresetsAndSlotsIntegration(OsprTestCase):
+    """GUI & integration tests for ADR 1 presets panel, slots, thumbnails, and I/O."""
+
+    def _create_app(self) -> tuple[OsprApplication, Path, list[OverlayMode]]:
+        hotkey_listener = GlobalHotkeyListener(listener_factory=_FakeDaemonListener)
+        settings_manager, config_dir = self._create_isolated_settings_manager()
+        presets_manager = PresetManager(
+            store=PresetStore(presets_dir=config_dir / "presets")
+        )
+        app = OsprApplication(
+            hotkey_listener=hotkey_listener,
+            settings_manager=settings_manager,
+            presets_manager=presets_manager,
+        )
+        recorded_modes: list[OverlayMode] = []
+        app.screen_drawing_overlay_window.mode_changed.connect(recorded_modes.append)
+        self.addCleanup(app._close_presets_panel)
+        self.addCleanup(app._close_settings_dialog)
+        self.addCleanup(app.floating_toolbar_window.close)
+        self.addCleanup(app.screen_drawing_overlay_window.close)
+        return app, config_dir, recorded_modes
+
+    def test_presets_panel_lifecycle_slots_undo_local_keys_and_theme(self) -> None:
+        app, config_dir, _ = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        overlay.resize(1280, 720)
+
+        # Presets folder must not exist before any explicit save
+        presets_dir = config_dir / "presets"
+        self.assertFalse(presets_dir.exists())
+        self.assertIsNone(app.presets_panel)
+
+        # Global HotkeyBindings stays strictly at 8 fields (ADR 1 contract)
+        self.assertEqual(
+            len(dataclasses.fields(app.global_hotkey_listener.bindings)), 8
+        )
+
+        # Activate Draw mode, then click Presets -> returns to STANDBY and opens panel
+        toolbar.select_tool(ToolType.DRAW)
+        self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
+        toolbar.presets_button.click()
+        self.qt_app.processEvents()
+
+        panel: PresetsPanelWindow | None = app.presets_panel
+        self.assertIsNotNone(panel)
+        assert panel is not None
+        self.assertTrue(panel.isVisible())
+        self.assertFalse(panel.isModal())
+        self.assertFalse(panel.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose))
+        self.assertEqual(overlay.mode, OverlayMode.STANDBY)
+        self.assertFalse(presets_dir.exists())
+        self.assertEqual(len(panel.slot_cards), 10)
+
+        # Seed canvas with mixed strokes and customized tool config
+        s_free = FreehandStroke(
+            points=(QPoint(20, 20), QPoint(120, 80), QPoint(240, 40)),
+            line_width=6,
+        )
+        s_line = StraightLineStroke(QPoint(50, 150), QPoint(350, 150), line_width=5)
+        s_cross = FullscreenCrosshairStroke(
+            center_point=QPoint(640, 360),
+            line_width=4,
+            screen_bounds=QRect(0, 0, 1280, 720),
+        )
+        app.history.add_stroke(s_free)
+        app.history.add_stroke(s_line)
+        app.history.add_stroke(s_cross)
+        overlay.eraser_tool.set_radius(30.0)
+        overlay.set_crosshair_opacity(55)
+        overlay.set_section_eraser_radius(22.0)
+        overlay.set_pen_line_width(9)
+        overlay.set_ruler_line_width(7)
+
+        empty_thumb = panel.slot_cards[1].thumbnail_label.pixmap().toImage()
+
+        # Save to empty Slot 1 (no confirmation needed)
+        panel.slot_cards[1].save_button.click()
+        self.qt_app.processEvents()
+        self.assertTrue((presets_dir / "slot_01.ospr.json").is_file())
+        self.assertTrue(panel.slot_cards[1].load_button.isEnabled())
+        self.assertIn("3 strokes", panel.slot_cards[1].count_label.text())
+        occupied_thumb = panel.slot_cards[1].thumbnail_label.pixmap().toImage()
+        self.assertNotEqual(empty_thumb, occupied_thumb)
+
+        # Saving to occupied Slot 1 triggers inline overwrite confirmation
+        panel.slot_cards[1].save_button.click()
+        self.qt_app.processEvents()
+        self.assertTrue(panel.slot_cards[1].is_confirming_overwrite)
+        panel.slot_cards[1].confirm_no_button.click()
+        self.assertFalse(panel.slot_cards[1].is_confirming_overwrite)
+        self.assertIn("3 strokes", panel.slot_cards[1].count_label.text())
+
+        # Rename Slot 1 inline
+        panel.slot_cards[1].rename_button.click()
+        self.assertTrue(panel.slot_cards[1].is_renaming)
+        panel.slot_cards[1].rename_input.setText("HUD Layout")
+        panel.slot_cards[1].rename_ok_button.click()
+        self.qt_app.processEvents()
+        self.assertEqual(app.presets_manager.get_slot(1).name, "HUD Layout")  # type: ignore[union-attr]
+
+        # Clear canvas & save a different preset to Slot 10
+        replacement = StraightLineStroke(QPoint(10, 10), QPoint(100, 10))
+        app.history.clear_all()
+        app.history.add_stroke(replacement)
+        overlay.set_crosshair_opacity(90)
+        panel.slot_cards[10].save_button.click()
+        self.qt_app.processEvents()
+        self.assertIn("1 stroke", panel.slot_cards[10].count_label.text())
+
+        # Local focus-only key '1' hot-loads Slot 1 undoably & applies tool_config
+        panel.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress,
+                Qt.Key.Key_1,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.qt_app.processEvents()
+        self.assertEqual(len(app.history.strokes), 3)
+        self.assertEqual(overlay.eraser_tool.radius, 30.0)
+        self.assertEqual(overlay.crosshair_opacity, 55)
+        self.assertEqual(overlay.section_eraser_radius, 22.0)
+        self.assertEqual(overlay.pen_line_width, 9)
+        self.assertEqual(overlay.ruler_line_width, 7)
+
+        # Toolbar Undo restores exact prior stroke; Redo reapplies Slot 1 strokes
+        toolbar.undo_button.click()
+        self.qt_app.processEvents()
+        self.assertEqual(app.history.strokes, (replacement,))
+        toolbar.redo_button.click()
+        self.qt_app.processEvents()
+        self.assertEqual(len(app.history.strokes), 3)
+
+        # Local focus-only key '0' hot-loads Slot 10
+        panel.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress,
+                Qt.Key.Key_0,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.qt_app.processEvents()
+        self.assertEqual(len(app.history.strokes), 1)
+
+        # Typing '1' inside focused rename QLineEdit must NOT hot-load Slot 1
+        panel.slot_cards[10].rename_button.click()
+        panel.slot_cards[10].rename_input.setFocus()
+        panel.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress,
+                Qt.Key.Key_1,
+                Qt.KeyboardModifier.NoModifier,
+            )
+        )
+        self.qt_app.processEvents()
+        self.assertEqual(len(app.history.strokes), 1)
+        panel.slot_cards[10].cancel_inline_states()
+
+        # Live theme switch updates PresetsPanelWindow & keeps presets_button blue SVG
+        app.settings_manager.update(theme=ThemeMode.LIGHT)
+        self.qt_app.processEvents()
+        self.assertEqual(panel.current_palette, LIGHT_PALETTE)
+        self.assertEqual(
+            TestThemeAndToolbarSizeIntegration._first_opaque_pixel_rgb(
+                toolbar.presets_button.icon()
+                .pixmap(QSize(28, 28), QIcon.Mode.Normal, QIcon.State.Off)
+                .toImage()
+            ),
+            (30, 58, 95),
+        )
+
+        # Entering INTERACTIVE auto-hides PresetsPanelWindow
+        toolbar.select_tool(ToolType.DRAW)
+        self.qt_app.processEvents()
+        self.assertFalse(panel.isVisible())
+
+        # Clear Slot 10 disables Load/Export/Rename/Clear
+        panel.slot_cards[10].clear_button.click()
+        self.qt_app.processEvents()
+        self.assertFalse(panel.slot_cards[10].load_button.isEnabled())
+        self.assertFalse(panel.slot_cards[10].clear_button.isEnabled())
+
+    def test_export_import_standby_guard_and_dimension_mismatch_warning(self) -> None:
+        app, config_dir, _ = self._create_app()
+        overlay = app.screen_drawing_overlay_window
+        toolbar = app.floating_toolbar_window
+        overlay.resize(1280, 720)
+
+        config_dir.mkdir(parents=True, exist_ok=True)
+        export_target = config_dir / "exported_scene"
+        corrupt_path = config_dir / "corrupt.ospr.json"
+        corrupt_path.write_text('{"bad": true}', encoding="utf-8")
+
+        standby_seen: list[OverlayMode] = []
+
+        def fake_save(_parent: QWidget, _name: str) -> str:
+            standby_seen.append(overlay.mode)
+            return str(export_target)
+
+        chosen_import: list[str] = [str(config_dir / "exported_scene.ospr.json")]
+
+        def fake_open(_parent: QWidget) -> str:
+            standby_seen.append(overlay.mode)
+            return chosen_import[0]
+
+        panel = PresetsPanelWindow(
+            preset_manager=app.presets_manager,
+            get_canvas_snapshot=app._capture_canvas_snapshot,
+            get_canvas_reference=overlay.get_canvas_reference,
+            on_prepare_modal_dialog=app._prepare_for_modal_dialog,
+            save_file_dialog=fake_save,
+            open_file_dialog=fake_open,
+            palette=toolbar.current_palette,
+        )
+        self.addCleanup(panel.close)
+        app._presets_panel = panel
+        panel.show()
+        self.qt_app.processEvents()
+
+        # Header no longer has panel-wide Export Current or Import File buttons
+        self.assertFalse(hasattr(panel, "export_current_button"))
+        self.assertFalse(hasattr(panel, "import_file_button"))
+
+        # Save to Slot 1, then per-slot Export forces STANDBY even if Draw was active
+        # and appends .ospr.json
+        initial_stroke = StraightLineStroke(QPoint(5, 5), QPoint(95, 5))
+        app.history.add_stroke(initial_stroke)
+        panel.slot_cards[1].save_button.click()
+        self.qt_app.processEvents()
+        toolbar.select_tool(ToolType.DRAW)
+        self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
+        panel.slot_cards[1].export_button.click()
+        panel.show()
+        self.qt_app.processEvents()
+        self.assertEqual(standby_seen[-1], OverlayMode.STANDBY)
+        saved_file = config_dir / "exported_scene.ospr.json"
+        self.assertTrue(saved_file.is_file())
+
+        # Per-slot Import into empty Slot 3 forces STANDBY, updates Slot 3's card and
+        # thumbnail immediately, and does NOT auto-load onto the canvas
+        diff_preset_path = config_dir / "different_res.ospr.json"
+        diff_preset: Preset = build_preset_from_canvas(
+            name="4K Guide",
+            strokes=(StraightLineStroke(QPoint(10, 20), QPoint(300, 20)),),
+            canvas_reference=CanvasReference(width=3840, height=2160),
+            tool_config=ToolConfig(),
+        )
+        app.presets_manager.export_preset(diff_preset, diff_preset_path)
+        chosen_import[0] = str(diff_preset_path)
+        empty_slot3_thumb = panel.slot_cards[3].thumbnail_label.pixmap().toImage()
+
+        toolbar.select_tool(ToolType.RULER)
+        self.assertEqual(overlay.mode, OverlayMode.INTERACTIVE)
+        self.assertFalse(panel.isVisible())  # auto-hidden on INTERACTIVE entry
+        panel.slot_cards[3].import_button.click()
+        panel.show()
+        self.qt_app.processEvents()
+        self.assertEqual(standby_seen[-1], OverlayMode.STANDBY)
+        self.assertEqual(app.presets_manager.get_slot(3).name, "4K Guide")  # type: ignore[union-attr]
+        self.assertIn("1 stroke", panel.slot_cards[3].count_label.text())
+        self.assertTrue(panel.slot_cards[3].load_button.isEnabled())
+        self.assertNotEqual(
+            empty_slot3_thumb, panel.slot_cards[3].thumbnail_label.pixmap().toImage()
+        )
+        # Canvas strokes stay untouched (no auto-load) and mismatch banner stays hidden
+        self.assertEqual(app.history.strokes, (initial_stroke,))
+        self.assertFalse(panel.dimension_warning_label.isVisible())
+
+        # Clicking Load on Slot 3 applies the 4K preset and shows mismatch warning
+        panel.slot_cards[3].load_button.click()
+        self.qt_app.processEvents()
+        self.assertTrue(panel.dimension_warning_label.isVisible())
+        self.assertIn("3840×2160", panel.dimension_warning_label.text())
+        self.assertIn("1280×720", panel.dimension_warning_label.text())
+        self.assertEqual(len(app.history.strokes), 1)
+        self.assertNotEqual(app.history.strokes, (initial_stroke,))
+
+        # Per-slot Import on occupied Slot 3 requires inline overwrite confirmation
+        chosen_import[0] = str(saved_file)
+        panel.slot_cards[3].import_button.click()
+        self.qt_app.processEvents()
+        self.assertTrue(panel.slot_cards[3].is_confirming_overwrite)
+        panel.slot_cards[3].confirm_no_button.click()
+        self.assertFalse(panel.slot_cards[3].is_confirming_overwrite)
+        self.assertEqual(app.presets_manager.get_slot(3).name, "4K Guide")  # type: ignore[union-attr]
+
+        panel.slot_cards[3].import_button.click()
+        panel.slot_cards[3].confirm_yes_button.click()
+        self.qt_app.processEvents()
+        self.assertFalse(panel.slot_cards[3].is_confirming_overwrite)
+        self.assertEqual(app.presets_manager.get_slot(3).name, "Slot 1")  # type: ignore[union-attr]
+
+        # Importing corrupt JSON into empty Slot 4 fails gracefully without updating slot
+        chosen_import[0] = str(corrupt_path)
+        panel.slot_cards[4].import_button.click()
+        self.qt_app.processEvents()
+        self.assertIn("Import failed", panel.feedback_label.text())
+        self.assertIsNone(app.presets_manager.get_slot(4))
+        self.assertEqual(len(app.history.strokes), 1)
+
+        # Preset labels force PlainText so imported HTML names never render rich text
+        self.assertEqual(
+            panel.slot_cards[1].name_label.textFormat(), Qt.TextFormat.PlainText
+        )
+        self.assertEqual(
+            panel.dimension_warning_label.textFormat(), Qt.TextFormat.PlainText
+        )
+        self.assertEqual(panel.feedback_label.textFormat(), Qt.TextFormat.PlainText)
 
 
 if __name__ == "__main__":

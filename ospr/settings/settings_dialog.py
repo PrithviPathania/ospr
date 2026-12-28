@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QCloseEvent, QHideEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -61,6 +62,8 @@ class SettingsDialog(QDialog):
     programmatic updates and resets. Stays on top of the overlay in Standby mode.
     """
 
+    keybind_recording_changed: Signal = Signal(bool)
+
     def __init__(
         self,
         settings_manager: SettingsManager,
@@ -112,7 +115,11 @@ class SettingsDialog(QDialog):
         self._general_tab: QWidget = self._build_general_tab()
         self._keybinds_tab: KeybindsTab = KeybindsTab(
             hotkey_bindings=hotkey_bindings,
+            settings_manager=self._settings_manager,
             parent=self,
+        )
+        self._keybinds_tab.recording_state_changed.connect(
+            self.keybind_recording_changed.emit
         )
         self._about_tab: AboutTab = AboutTab(
             config_dir=self._settings_manager.config_dir,
@@ -144,6 +151,7 @@ class SettingsDialog(QDialog):
         footer_layout.addWidget(self._close_button)
         root_layout.addLayout(footer_layout)
 
+        self._tab_widget.currentChanged.connect(self._on_main_tab_changed)
         self._settings_manager.settings_changed.connect(self._on_settings_changed)
         self.apply_theme(self._current_palette)
         self._sync_from_settings(self._settings_manager.settings)
@@ -482,8 +490,9 @@ class SettingsDialog(QDialog):
         storage_layout.addLayout(reset_row)
 
         reset_hint: QLabel = QLabel(
-            "Restores preferences in settings.json to defaults. Canvas strokes, "
-            "Undo/Redo history, and any other files in the config folder are preserved.",
+            "Restores preferences in settings.json to defaults (Dark theme, "
+            "Medium toolbar size, F1–F8 global hotkeys). Canvas strokes, "
+            "Undo/Redo history, and saved preset slots are preserved.",
             storage_card,
         )
         reset_hint.setObjectName("mutedLabel")
@@ -605,8 +614,27 @@ class SettingsDialog(QDialog):
             self.apply_theme(target_palette)
         self._sync_from_settings(settings)
 
+    def _on_main_tab_changed(self, _index: int) -> None:
+        """Stop keybind recording when switching away from the Keybinds tab."""
+        self._keybinds_tab.cancel_recording()
+
+    def set_hotkey_bindings(self, bindings: HotkeyBindings) -> None:
+        """Synchronize the Keybinds tab labels with active ``HotkeyBindings``."""
+        self._keybinds_tab.set_bindings(bindings)
+
     def _on_reset_defaults_clicked(self) -> None:
         """Restore default preferences immediately via ``SettingsManager``."""
+        self._keybinds_tab.cancel_recording()
         self._settings_manager.reset_to_defaults()
         self._reset_feedback_label.setText("Preferences restored to defaults.")
         self._reset_feedback_label.setVisible(True)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        """Ensure keybind capture always stops when SettingsDialog is hidden."""
+        self._keybinds_tab.cancel_recording()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Ensure keybind capture always stops when SettingsDialog closes."""
+        self._keybinds_tab.cancel_recording()
+        super().closeEvent(event)

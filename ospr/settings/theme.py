@@ -464,7 +464,7 @@ def build_separator_stylesheet(palette: ThemePalette) -> str:
 def build_dialog_stylesheet(palette: ThemePalette) -> str:
     """Build scoped QSS for ``SettingsDialog`` and panel windows."""
     return f"""
-QDialog, QDialog#osprSettingsDialog {{
+QDialog, QDialog#osprSettingsDialog, QDialog#osprPresetsPanel {{
     background-color: {palette.dialog_bg};
     color: {palette.dialog_text};
 }}
@@ -689,6 +689,11 @@ QPushButton#primaryButton {{
 QPushButton#primaryButton:hover {{
     background-color: {palette.dialog_accent_hover};
 }}
+QPushButton#primaryButton:disabled {{
+    background-color: {palette.button_disabled_bg};
+    color: {palette.button_disabled_text};
+    border-color: {palette.dialog_border};
+}}
 QPushButton#secondaryButton {{
     background-color: {palette.dialog_secondary_bg};
     color: {palette.dialog_secondary_text};
@@ -740,6 +745,60 @@ QPushButton#dangerButton {{
 }}
 QPushButton#dangerButton:hover {{
     background-color: {palette.dialog_danger_hover_bg};
+}}
+QPushButton#dangerButton:disabled {{
+    background-color: {palette.button_disabled_bg};
+    color: {palette.button_disabled_text};
+    border-color: {palette.dialog_border};
+}}
+QPushButton#keyRecorderButton {{
+    background-color: {palette.dialog_input_bg};
+    color: {palette.dialog_badge_text};
+    border: 1px solid {palette.dialog_badge_border};
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+QPushButton#keyRecorderButton:hover {{
+    background-color: {palette.dialog_secondary_hover_bg};
+    border-color: {palette.dialog_accent_border};
+}}
+QPushButton#keyRecorderButton:checked {{
+    background-color: {palette.dialog_accent};
+    color: {palette.dialog_accent_text};
+    border: 1px solid {palette.dialog_accent_border};
+}}
+QFrame#presetSlotCard {{
+    background-color: {palette.dialog_card_bg};
+    border: 1px solid {palette.dialog_border};
+    border-radius: 8px;
+}}
+QFrame#presetSlotCard[occupied="true"] {{
+    border-color: {palette.dialog_badge_border};
+}}
+QFrame#presetConfirmBar {{
+    background-color: {palette.dialog_warning_bg};
+    border: 1px solid {palette.dialog_warning_border};
+    border-radius: 6px;
+}}
+QLabel#slotNumberBadge {{
+    background-color: {palette.dialog_accent};
+    color: {palette.dialog_accent_text};
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 11px;
+    font-weight: 700;
+}}
+QLabel#slotNameLabel {{
+    color: {palette.dialog_text_strong};
+    font-size: 11px;
+    font-weight: 700;
+}}
+QLabel#presetThumbnailLabel {{
+    background-color: {palette.dialog_input_bg};
+    border: 1px solid {palette.dialog_border};
+    border-radius: 6px;
 }}
 QScrollBar:vertical {{
     background: {palette.dialog_scrollbar_bg};

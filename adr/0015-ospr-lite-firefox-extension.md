@@ -26,7 +26,7 @@ While desktop OSPR works across Windows, macOS, and Linux X11, adoption faces re
 
 **Technological and platform forces.** A browser extension runs inside Gecko's WebExtension sandbox rather than an OS window manager. It gains zero-install cross-platform delivery (including Wayland and Firefox updates), automatic signature verification via AMO, and isolated DOM styling via Shadow DOM — but loses OS-wide virtual-desktop overlays, system-wide keyboard hooks, access to privileged browser pages (`about:*`, `addons.mozilla.org`, built-in PDF viewer), and exact knowledge of physical monitor boundaries or OS-level DPI separate from browser page zoom.
 
-**Cost and maintenance forces — why a separate repository (`ospr-lite`).** Mixing a Node.js / TypeScript / `web-ext` / Playwright toolchain into `ospr`'s Python / `PySide6-Essentials` / `pytest` repository would bloat CI, muddy GitHub Actions branch-protection gates (`CI Gate` in `.github/workflows/ci.yml`), complicate Python `sdist`/wheel packaging and GPLv3 Corresponding Source archives, and force AMO source-code submissions to bundle unrelated Python desktop code. Hosting `ospr-lite` in its **own standalone repository** (`PrithviPathania/ospr-lite`) keeps both repositories lean, independently versioned, and trivially auditable by AMO reviewers, while this ADR formally records the spin-off decision inside `ospr`.
+**Cost and maintenance forces — why a separate repository (`ospr-lite`).** Mixing a Node.js / TypeScript / `web-ext` / Playwright toolchain into `ospr`'s Python / `PySide6-Essentials` / `pytest` repository would bloat CI, muddy GitHub Actions branch-protection gates (`CI Gate` in `.github/workflows/ci.yml`), complicate Python `sdist`/wheel packaging and GPLv3 Source Code archives, and force AMO source-code submissions to bundle unrelated Python desktop code. Hosting `ospr-lite` in its **own standalone repository** (`PrithviPathania/ospr-lite`) keeps both repositories lean, independently versioned, and trivially auditable by AMO reviewers, while this ADR formally records the spin-off decision inside `ospr`.
 
 ## Decision Drivers
 
@@ -69,7 +69,7 @@ While desktop OSPR works across Windows, macOS, and Linux X11, adoption faces re
 | [ADR 1](0001-canvas-presets-and-slots.md) | Canvas presets, 10 slots, `.ospr.json` export/import | **Full** *(v0.2+)* | `browser.storage.local` (never `storage.sync`) + Blob download / `<input type="file">`. Same JSON schema with optional `coordinate_space: "css_px" \| "physical_px"`. |
 | [ADR 4](0004-partial-stroke-section-eraser.md) | Partial-stroke section eraser | **Full** *(v0.2+)* | Pure TS swept-capsule subtraction mirrors desktop math directly. |
 | [ADR 5](0005-settings-dialog-and-persistence.md) | Settings UI & persistence | **Full** *(v0.2+)* | Extension `options_ui` page (`open_in_tab: false` or dedicated tab) backed by `browser.storage.local` (adds `"storage"` permission only when shipped). |
-| [ADR 6](0006-about-license-deployment-and-pipa.md) | About, GPLv3 notices & PIPA notice | **Full** *(v0.1+)* | Offline HTML section inside `options_ui` / About modal displaying GPLv3, `THIRD_PARTY_NOTICES`, privacy/data-collection disclosure (`"none"`), and Corresponding Source URL. |
+| [ADR 6](0006-about-license-deployment-and-pipa.md) | About, GPLv3 notices & PIPA notice | **Full** *(v0.1+)* | Offline HTML section inside `options_ui` / About modal displaying GPLv3, `THIRD_PARTY_NOTICES`, privacy/data-collection disclosure (`"none"`), and Source Code URL. |
 | [ADR 7](0007-dark-and-light-mode-toggle.md) | Dark / Light theme toggle | **Full** *(v0.2+)* | CSS custom properties inside Shadow DOM (`:host([data-theme="light"])`), respecting `prefers-color-scheme` optionally. |
 | [ADR 8](0008-configurable-toolbar-size.md) | Configurable toolbar size | **Full** *(v0.2+)* | CSS scale token presets (`SMALL`–`EXTRA_LARGE`) with viewport clamping and popup re-anchoring. |
 | [ADR 9](0009-version-and-build-display.md) | Version & build info display | **Full** *(v0.1+)* | Reads `browser.runtime.getManifest().version` plus build-time-injected git SHA/channel constants (`esbuild --define`). |
@@ -274,7 +274,7 @@ ospr-lite/
 - **`release.yml`** (triggered on `vMAJOR.MINOR.PATCH` tag push, using a protected GitHub Actions **`release`** environment so AMO API credentials are never exposed to PRs or forks):
   1. Confirm git tag matches `manifest.json` and `package.json` `version`.
   2. Run full CI gates, build `dist/` and `web-ext build` `.zip` / `.xpi`, build clean source archive (`ospr-lite-source-vX.Y.Z.zip`), and generate `SHA256SUMS.txt` + SLSA build provenance (`actions/attest-build-provenance`).
-  3. Create a **draft** GitHub Release attaching both the built extension archive and the Corresponding Source archive (satisfying GPLv3 §6).
+  3. Create a **draft** GitHub Release attaching both the built extension archive and the Source Code archive (satisfying GPLv3 §6).
   4. Submit to AMO using `web-ext sign --channel=listed` (or AMO Add-on Submission API v5 with `--upload-source-code` / source archive upload), storing `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` exclusively in the protected `release` environment. For initial beta/testing before public listing, maintainers may optionally sign `--channel=unlisted` for self-hosted testing.
 
 #### Cross-Repo Coordination & Anti-Drift Strategy (Without a Monorepo)
@@ -304,7 +304,7 @@ ospr-lite/
 - **No keylogging:** Only `Shift` (45° snap / vertical ruler), `Ctrl`/`Meta` (crosshair wheel zoom), and `Escape` (dismiss popup) are inspected locally while Interactive mode or a popup is open. No keystrokes are buffered, stored, logged, or transmitted.
 - **No screen capture:** Never calls `tabs.captureVisibleTab()` or reads underlying page pixels, DOM text, form inputs, cookies, or URLs. (Note: even `activeTab` grants temporary URL access in the background, which `ospr-lite` must never read or log.)
 - **Content Security Policy (CSP) & DOM safety:** Rely on Firefox MV3's strict default CSP (`script-src 'self'`; no `eval`, no `new Function`, no inline `<script>`, no remote code). Construct all Shadow DOM UI using safe DOM APIs (`createElement`, `textContent`, and `DOMParser` with `"image/svg+xml"` + `importNode` exclusively for static build-bundled SVGs — zero `innerHTML`).
-- **GPL-3.0-only & AMO compatibility:** GPLv3 is fully compatible with AMO distribution. Ship verbatim `LICENSE`, `THIRD_PARTY_NOTICES.txt`, an in-extension About section (copyright, no-warranty notice, Corresponding Source link per GPLv3 §§0/4/5(d)/6), and link the public GitHub repository on the AMO listing.
+- **GPL-3.0-only & AMO compatibility:** GPLv3 is fully compatible with AMO distribution. Ship verbatim `LICENSE`, `THIRD_PARTY_NOTICES.txt`, an in-extension About section (copyright, no-warranty notice, Source Code link per GPLv3 §§0/4/5(d)/6), and link the public GitHub repository on the AMO listing.
 
 ### 3. Packaging, Signing & AMO Source-Code Review Readiness
 
